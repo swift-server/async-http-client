@@ -1378,6 +1378,54 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
             XCTAssertEqual(error as? HTTPClientError, .invalidLocalPort)
         }
     }
+
+    func testLocalPortBinding_outOfRangePortWithTLS() async throws {
+        var config = HTTPClient.Configuration()
+            .enableFastFailureModeForTesting()
+        config.localAddress = "127.0.0.1"
+
+        let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
+        defer { XCTAssertNoThrow(try client.syncShutdown()) }
+
+        var request = HTTPClientRequest(url: "https://127.0.0.1/ok")
+        request.localPort = -1
+        do {
+            _ = try await client.execute(request, deadline: .now() + .seconds(10))
+            XCTFail("Expected error to be thrown")
+        } catch {
+            XCTAssertEqual(error as? HTTPClientError, .invalidLocalPort)
+        }
+    }
+
+    func testLocalPortBinding_differentPortsPerRequestOnSameClient() async throws {
+        let bin = HTTPBin(.http1_1(ssl: false))
+        defer { XCTAssertNoThrow(try bin.shutdown()) }
+
+        let portA = try reserveEphemeralPort()
+        let portB = try reserveEphemeralPort()
+        XCTAssertNotEqual(portA, portB)
+
+        var config = HTTPClient.Configuration()
+            .enableFastFailureModeForTesting()
+        config.localAddress = "127.0.0.1"
+
+        let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
+        defer { XCTAssertNoThrow(try client.syncShutdown()) }
+
+        // A repeated port reuses the pooled keep-alive connection; a different port is pooled
+        // separately and so gets its own connection bound to that port.
+        for port in [portA, portA, portB] {
+            var request = HTTPClientRequest(url: "http://127.0.0.1:\(bin.port)/echo-client-port")
+            request.localPort = port
+
+            let response = try await client.execute(request, deadline: .now() + .seconds(10))
+            XCTAssertEqual(response.status, .ok)
+
+            var body = try await response.body.collect(upTo: 1024)
+            let requestInfo = try body.readJSONDecodable(RequestInfo.self, length: body.readableBytes)
+            XCTAssertEqual(requestInfo?.data, "\(port)")
+        }
+    }
 }
 
 struct AnySendableSequence<Element>: @unchecked Sendable {
