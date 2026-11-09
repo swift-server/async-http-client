@@ -208,41 +208,21 @@ struct LocalAddressOverrideTests {
 
     // MARK: - Per-request localPort override
 
-    @Test func perRequestLocalPortOverridesConfig() throws {
+    @Test func perRequestLocalPortIsUsedInPoolKey() throws {
         var request = HTTPClientRequest(url: "https://example.com/get")
         request.localPort = 12345
 
-        let prepared = try HTTPClientRequest.Prepared(
-            request,
-            localAddress: "192.168.1.10",
-            localPort: 54321
-        )
+        let prepared = try HTTPClientRequest.Prepared(request, localAddress: "192.168.1.10")
 
         #expect(prepared.poolKey.localPort == 12345)
         #expect(prepared.poolKey.localAddress == "192.168.1.10")
     }
 
-    @Test func configLocalPortUsedWhenRequestHasNone() throws {
-        let request = HTTPClientRequest(url: "https://example.com/get")
-
-        let prepared = try HTTPClientRequest.Prepared(
-            request,
-            localAddress: "192.168.1.10",
-            localPort: 54321
-        )
-
-        #expect(prepared.poolKey.localPort == 54321)
-    }
-
-    @Test func perRequestLocalPortZeroOverridesNonZeroConfig() throws {
+    @Test func perRequestLocalPortZeroMeansEphemeral() throws {
         var request = HTTPClientRequest(url: "https://example.com/get")
         request.localPort = 0
 
-        let prepared = try HTTPClientRequest.Prepared(
-            request,
-            localAddress: "192.168.1.10",
-            localPort: 54321
-        )
+        let prepared = try HTTPClientRequest.Prepared(request, localAddress: "192.168.1.10")
 
         #expect(prepared.poolKey.localPort == 0)
     }

@@ -62,13 +62,10 @@ public struct HTTPClientRequest: Sendable {
 
     /// The local TCP source port to bind this request's connection to.
     ///
-    /// When set, overrides ``HTTPClient/Configuration/localPort`` for this
-    /// request. The port is only bound when a local address (request-level or
-    /// configuration-level) is also set; without one the kernel picks both
-    /// interface and port. The value is range-checked either way: values
-    /// outside of `0...65535` fail the request with
-    /// ``HTTPClientError/invalidLocalPort``. Defaults to `nil` (use client
-    /// configuration default).
+    /// The port is only bound when a local address is also set, either on this request or in
+    /// ``HTTPClient/Configuration/localAddress``. Only one connection can use a given port at a
+    /// time, so concurrent requests with the same port may fail with `EADDRINUSE`.
+    /// Defaults to `nil` (OS-assigned port).
     public var localPort: Int?
 
     public init(url: String) {

@@ -99,8 +99,7 @@ final class RequestBag<Delegate: HTTPClientResponseDelegate & Sendable>: Sendabl
         self.poolKey = .init(
             request,
             dnsOverride: requestOptions.dnsOverride,
-            localAddress: requestOptions.localAddress,
-            localPort: requestOptions.localPort
+            localAddress: requestOptions.localAddress
         )
         self.eventLoopPreference = eventLoopPreference
         self.task = task

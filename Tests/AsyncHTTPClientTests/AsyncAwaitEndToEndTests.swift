@@ -1267,29 +1267,6 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
 
     // MARK: - Integration tests: local port binding
 
-    func testLocalPortBinding_configLevel() async throws {
-        let bin = HTTPBin(.http1_1(ssl: false))
-        defer { XCTAssertNoThrow(try bin.shutdown()) }
-
-        let localPort = try reserveEphemeralPort()
-
-        var config = HTTPClient.Configuration()
-            .enableFastFailureModeForTesting()
-        config.localAddress = "127.0.0.1"
-        config.localPort = localPort
-
-        let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
-        defer { XCTAssertNoThrow(try client.syncShutdown()) }
-
-        let request = HTTPClientRequest(url: "http://127.0.0.1:\(bin.port)/echo-client-port")
-        let response = try await client.execute(request, deadline: .now() + .seconds(10))
-        XCTAssertEqual(response.status, .ok)
-
-        var body = try await response.body.collect(upTo: 1024)
-        let requestInfo = try body.readJSONDecodable(RequestInfo.self, length: body.readableBytes)
-        XCTAssertEqual(requestInfo?.data, "\(localPort)")
-    }
-
     func testLocalPortBinding_perRequest() async throws {
         let bin = HTTPBin(.http1_1(ssl: false))
         defer { XCTAssertNoThrow(try bin.shutdown()) }
@@ -1312,61 +1289,6 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
         var body = try await response.body.collect(upTo: 1024)
         let requestInfo = try body.readJSONDecodable(RequestInfo.self, length: body.readableBytes)
         XCTAssertEqual(requestInfo?.data, "\(localPort)")
-    }
-
-    func testLocalPortBinding_perRequestOverridesConfig() async throws {
-        let bin = HTTPBin(.http1_1(ssl: false))
-        defer { XCTAssertNoThrow(try bin.shutdown()) }
-
-        let configPort = try reserveEphemeralPort()
-        let requestPort = try reserveEphemeralPort()
-        XCTAssertNotEqual(configPort, requestPort)
-
-        var config = HTTPClient.Configuration()
-            .enableFastFailureModeForTesting()
-        config.localAddress = "127.0.0.1"
-        config.localPort = configPort
-
-        let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
-        defer { XCTAssertNoThrow(try client.syncShutdown()) }
-
-        var request = HTTPClientRequest(url: "http://127.0.0.1:\(bin.port)/echo-client-port")
-        request.localPort = requestPort
-
-        let response = try await client.execute(request, deadline: .now() + .seconds(10))
-        XCTAssertEqual(response.status, .ok)
-
-        var body = try await response.body.collect(upTo: 1024)
-        let requestInfo = try body.readJSONDecodable(RequestInfo.self, length: body.readableBytes)
-        XCTAssertEqual(requestInfo?.data, "\(requestPort)")
-    }
-
-    func testLocalPortBinding_perRequestZeroOverridesConfigWithEphemeralPort() async throws {
-        let bin = HTTPBin(.http1_1(ssl: false))
-        defer { XCTAssertNoThrow(try bin.shutdown()) }
-
-        let configPort = try reserveEphemeralPort()
-
-        var config = HTTPClient.Configuration()
-            .enableFastFailureModeForTesting()
-        config.localAddress = "127.0.0.1"
-        config.localPort = configPort
-
-        let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
-        defer { XCTAssertNoThrow(try client.syncShutdown()) }
-
-        var request = HTTPClientRequest(url: "http://127.0.0.1:\(bin.port)/echo-client-port")
-        request.localPort = 0
-
-        let response = try await client.execute(request, deadline: .now() + .seconds(10))
-        XCTAssertEqual(response.status, .ok)
-
-        var body = try await response.body.collect(upTo: 1024)
-        let requestInfo = try body.readJSONDecodable(RequestInfo.self, length: body.readableBytes)
-        let boundPort = requestInfo.flatMap { Int($0.data) }
-        XCTAssertNotNil(boundPort)
-        XCTAssertNotEqual(boundPort, 0)
-        XCTAssertNotEqual(boundPort, configPort)
     }
 
     func testLocalPortBinding_defaultsToEphemeralPort() async throws {
@@ -1402,12 +1324,12 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
         config.tlsConfiguration = .clientDefault
         config.tlsConfiguration?.certificateVerification = .none
         config.localAddress = "127.0.0.1"
-        config.localPort = localPort
 
         let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
         defer { XCTAssertNoThrow(try client.syncShutdown()) }
 
-        let request = HTTPClientRequest(url: "https://127.0.0.1:\(bin.port)/echo-client-port")
+        var request = HTTPClientRequest(url: "https://127.0.0.1:\(bin.port)/echo-client-port")
+        request.localPort = localPort
         let response = try await client.execute(request, deadline: .now() + .seconds(10))
         XCTAssertEqual(response.status, .ok)
 
@@ -1430,12 +1352,12 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
         var config = HTTPClient.Configuration()
             .enableFastFailureModeForTesting()
         config.localAddress = "127.0.0.1"
-        config.localPort = localPort
 
         let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
         defer { XCTAssertNoThrow(try client.syncShutdown()) }
 
-        let request = HTTPClientRequest(url: "http://127.0.0.1:\(bin.port)/echo-client-port")
+        var request = HTTPClientRequest(url: "http://127.0.0.1:\(bin.port)/echo-client-port")
+        request.localPort = localPort
         await XCTAssertThrowsError(try await client.execute(request, deadline: .now() + .seconds(10)))
     }
 
@@ -1443,12 +1365,12 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
         var config = HTTPClient.Configuration()
             .enableFastFailureModeForTesting()
         config.localAddress = "127.0.0.1"
-        config.localPort = 100_000
 
         let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
         defer { XCTAssertNoThrow(try client.syncShutdown()) }
 
-        let request = HTTPClientRequest(url: "http://127.0.0.1/ok")
+        var request = HTTPClientRequest(url: "http://127.0.0.1/ok")
+        request.localPort = 100_000
         do {
             _ = try await client.execute(request, deadline: .now() + .seconds(10))
             XCTFail("Expected error to be thrown")

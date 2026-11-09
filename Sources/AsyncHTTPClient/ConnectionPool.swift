@@ -130,18 +130,12 @@ extension ConnectionPool.Key {
         )
     }
 
-    init(
-        _ request: HTTPClient.Request,
-        dnsOverride: [String: String] = [:],
-        localAddress: String? = nil,
-        localPort: Int = 0
-    ) {
+    init(_ request: HTTPClient.Request, dnsOverride: [String: String] = [:], localAddress: String? = nil) {
         self.init(
             url: request.deconstructedURL,
             tlsConfiguration: request.tlsConfiguration,
             dnsOverride: dnsOverride,
-            localAddress: localAddress,
-            localPort: localPort
+            localAddress: localAddress
         )
     }
 }
