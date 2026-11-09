@@ -438,18 +438,28 @@ extension HTTPConnectionPool.ConnectionFactory {
         }
     }
 
-    private func makePlainBootstrap<Requester: HTTPConnectionRequester>(
-        requester: Requester,
-        connectionID: HTTPConnectionPool.Connection.ID,
-        deadline: NIODeadline,
-        eventLoop: EventLoop
-    ) throws -> NIOClientTCPBootstrapProtocol {
+    /// Validates the local address and port this connection should bind to.
+    private func validateLocalBinding() throws {
         if let localAddress = self.key.localAddress, !localAddress.isIPAddress {
             throw HTTPClientError.invalidLocalAddress
         }
         guard Self.validPortRange.contains(self.key.localPort) else {
             throw HTTPClientError.invalidLocalPort
         }
+        // The port is only bound together with a local address. Fail instead of silently
+        // connecting from an OS-assigned port.
+        if self.key.localPort != 0, self.key.localAddress == nil {
+            throw HTTPClientError.localPortRequiresLocalAddress
+        }
+    }
+
+    private func makePlainBootstrap<Requester: HTTPConnectionRequester>(
+        requester: Requester,
+        connectionID: HTTPConnectionPool.Connection.ID,
+        deadline: NIODeadline,
+        eventLoop: EventLoop
+    ) throws -> NIOClientTCPBootstrapProtocol {
+        try self.validateLocalBinding()
 
         #if canImport(Network)
         if #available(OSX 10.14, iOS 12.0, tvOS 12.0, watchOS 6.0, *),
@@ -577,11 +587,10 @@ extension HTTPConnectionPool.ConnectionFactory {
         eventLoop: EventLoop,
         logger: Logger
     ) -> EventLoopFuture<NIOClientTCPBootstrapProtocol> {
-        if let localAddress = self.key.localAddress, !localAddress.isIPAddress {
-            return eventLoop.makeFailedFuture(HTTPClientError.invalidLocalAddress)
-        }
-        guard Self.validPortRange.contains(self.key.localPort) else {
-            return eventLoop.makeFailedFuture(HTTPClientError.invalidLocalPort)
+        do {
+            try self.validateLocalBinding()
+        } catch {
+            return eventLoop.makeFailedFuture(error)
         }
 
         var tlsConfig = self.tlsConfiguration

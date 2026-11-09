@@ -20,6 +20,11 @@ import NIOPosix
 import NIOSSL
 import XCTest
 
+#if canImport(Network)
+import Network
+import NIOTransportServices
+#endif
+
 @testable import AsyncHTTPClient
 
 private func makeDefaultHTTPClient(
@@ -1396,6 +1401,92 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
             XCTAssertEqual(error as? HTTPClientError, .invalidLocalPort)
         }
     }
+
+    func testLocalPortBinding_portWithoutLocalAddressFails() async throws {
+        let config = HTTPClient.Configuration()
+            .enableFastFailureModeForTesting()
+
+        let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
+        defer { XCTAssertNoThrow(try client.syncShutdown()) }
+
+        for url in ["http://127.0.0.1/ok", "https://127.0.0.1/ok"] {
+            var request = HTTPClientRequest(url: url)
+            request.localPort = 12345
+            do {
+                _ = try await client.execute(request, deadline: .now() + .seconds(10))
+                XCTFail("Expected error to be thrown")
+            } catch {
+                XCTAssertEqual(error as? HTTPClientError, .localPortRequiresLocalAddress)
+            }
+        }
+    }
+
+    func testLocalPortBinding_zeroPortWithoutLocalAddressIsAllowed() async throws {
+        let bin = HTTPBin(.http1_1(ssl: false))
+        defer { XCTAssertNoThrow(try bin.shutdown()) }
+
+        let config = HTTPClient.Configuration()
+            .enableFastFailureModeForTesting()
+
+        let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
+        defer { XCTAssertNoThrow(try client.syncShutdown()) }
+
+        var request = HTTPClientRequest(url: "http://127.0.0.1:\(bin.port)/echo-client-port")
+        request.localPort = 0
+        let response = try await client.execute(request, deadline: .now() + .seconds(10))
+        XCTAssertEqual(response.status, .ok)
+    }
+
+    /// Binds an explicit local port using the given event loop group, so that both the NIOPosix
+    /// and the NIOTransportServices code paths are covered regardless of the platform default.
+    private func assertBindsLocalPort(using group: EventLoopGroup) async throws {
+        let bin = HTTPBin(.http1_1(ssl: false))
+        defer { XCTAssertNoThrow(try bin.shutdown()) }
+
+        let localPort = try reserveEphemeralPort()
+
+        var config = HTTPClient.Configuration()
+            .enableFastFailureModeForTesting()
+        config.localAddress = "127.0.0.1"
+
+        let client = HTTPClient(eventLoopGroupProvider: .shared(group), configuration: config)
+        defer { XCTAssertNoThrow(try client.syncShutdown()) }
+
+        var request = HTTPClientRequest(url: "http://127.0.0.1:\(bin.port)/echo-client-port")
+        request.localPort = localPort
+
+        let response = try await client.execute(request, deadline: .now() + .seconds(10))
+        XCTAssertEqual(response.status, .ok)
+
+        var body = try await response.body.collect(upTo: 1024)
+        let requestInfo = try body.readJSONDecodable(RequestInfo.self, length: body.readableBytes)
+        XCTAssertEqual(requestInfo?.data, "\(localPort)")
+    }
+
+    func testLocalPortBinding_withNIOPosixEventLoopGroup() async throws {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        do {
+            try await self.assertBindsLocalPort(using: group)
+        } catch {
+            try await group.shutdownGracefully()
+            throw error
+        }
+        try await group.shutdownGracefully()
+    }
+
+    #if canImport(Network)
+    func testLocalPortBinding_withNIOTransportServicesEventLoopGroup() async throws {
+        guard #available(macOS 10.14, iOS 12.0, tvOS 12.0, watchOS 6.0, *) else { return }
+        let group = NIOTSEventLoopGroup(loopCount: 1, defaultQoS: .default)
+        do {
+            try await self.assertBindsLocalPort(using: group)
+        } catch {
+            try await group.shutdownGracefully()
+            throw error
+        }
+        try await group.shutdownGracefully()
+    }
+    #endif
 
     func testLocalPortBinding_differentPortsPerRequestOnSameClient() async throws {
         let bin = HTTPBin(.http1_1(ssl: false))

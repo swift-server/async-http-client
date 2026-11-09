@@ -62,7 +62,7 @@ public struct HTTPClientRequest: Sendable {
 
     /// The local TCP source port to bind this request's connection to.
     ///
-    /// The port is only bound when a local address is also set, either on this request or in
+    /// A non-zero port requires a local address, set either on this request or in
     /// ``HTTPClient/Configuration/localAddress``. Only one connection can use a given port at a
     /// time, so concurrent requests with the same port may fail with `EADDRINUSE`.
     /// Defaults to `nil` (OS-assigned port).

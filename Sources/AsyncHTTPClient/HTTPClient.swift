@@ -1526,6 +1526,7 @@ public struct HTTPClientError: Error, Equatable, CustomStringConvertible {
         case invalidDNSOverridesConfiguration
         case invalidLocalAddress
         case invalidLocalPort
+        case localPortRequiresLocalAddress
         case invalidProxyConfiguration
         case internalStateFailure(file: String, line: UInt)
     }
@@ -1624,6 +1625,8 @@ public struct HTTPClientError: Error, Equatable, CustomStringConvertible {
             return "Invalid local address"
         case .invalidLocalPort:
             return "Invalid local port. The local port must be in the range 0...65535"
+        case .localPortRequiresLocalAddress:
+            return "A local port can only be bound together with a local address"
         case .invalidProxyConfiguration:
             return "The proxy configuration is not valid"
         case .internalStateFailure(let file, let line):
@@ -1734,6 +1737,9 @@ public struct HTTPClientError: Error, Equatable, CustomStringConvertible {
 
     /// The local port specified is outside of the valid port range `0...65535`.
     public static let invalidLocalPort = HTTPClientError(code: .invalidLocalPort)
+
+    /// A non-zero local port was specified without a local address to bind it to.
+    public static let localPortRequiresLocalAddress = HTTPClientError(code: .localPortRequiresLocalAddress)
 
     /// The proxy configuration is not valid.
     public static let invalidProxyConfiguration = HTTPClientError(code: .invalidProxyConfiguration)
