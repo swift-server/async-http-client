@@ -192,8 +192,8 @@ extension HTTPClientRequest.Body {
     /// not be followed. Prefer ``bytes(_:)-1uns7`` wherever possible.
     ///
     /// Caution should be taken with this method to ensure that the `length` is correct. Incorrect lengths
-    /// will cause unnecessary runtime failures. Setting `length` to ``Length/unknown`` will trigger the upload
-    /// to use `chunked` `Transfer-Encoding`, while using ``Length/known(_:)-9q0ge`` will use `Content-Length`.
+    /// will cause unnecessary runtime failures. Setting `length` to ``HTTPClientBodyLength/unknown`` will trigger the upload
+    /// to use `chunked` `Transfer-Encoding`, while using ``HTTPClientBodyLength/known(_:)-(Int64)`` will use `Content-Length`.
     ///
     /// - parameters:
     ///     - bytes: The bytes of the request body.
@@ -285,8 +285,8 @@ extension HTTPClientRequest.Body {
     /// The construction of the `ByteBuffer` will be delayed until it's needed.
     ///
     /// Caution should be taken with this method to ensure that the `length` is correct. Incorrect lengths
-    /// will cause unnecessary runtime failures. Setting `length` to ``Length/unknown`` will trigger the upload
-    /// to use `chunked` `Transfer-Encoding`, while using ``Length/known(_:)-9q0ge`` will use `Content-Length`.
+    /// will cause unnecessary runtime failures. Setting `length` to ``HTTPClientBodyLength/unknown`` will trigger the upload
+    /// to use `chunked` `Transfer-Encoding`, while using ``HTTPClientBodyLength/known(_:)-(Int64)`` will use `Content-Length`.
     ///
     /// - parameters:
     ///     - bytes: The bytes of the request body.
@@ -329,8 +329,8 @@ extension HTTPClientRequest.Body {
     /// This construction will stream the upload one `ByteBuffer` at a time.
     ///
     /// Caution should be taken with this method to ensure that the `length` is correct. Incorrect lengths
-    /// will cause unnecessary runtime failures. Setting `length` to ``Length/unknown`` will trigger the upload
-    /// to use `chunked` `Transfer-Encoding`, while using ``Length/known(_:)-9q0ge`` will use `Content-Length`.
+    /// will cause unnecessary runtime failures. Setting `length` to ``HTTPClientBodyLength/unknown`` will trigger the upload
+    /// to use `chunked` `Transfer-Encoding`, while using ``HTTPClientBodyLength/known(_:)-(Int64)`` will use `Content-Length`.
     ///
     /// - parameters:
     ///     - sequenceOfBytes: The bytes of the request body.
@@ -359,8 +359,8 @@ extension HTTPClientRequest.Body {
     /// as those provided by `FileHandle`.
     ///
     /// Caution should be taken with this method to ensure that the `length` is correct. Incorrect lengths
-    /// will cause unnecessary runtime failures. Setting `length` to ``Length/unknown`` will trigger the upload
-    /// to use `chunked` `Transfer-Encoding`, while using ``Length/known(_:)-9q0ge`` will use `Content-Length`.
+    /// will cause unnecessary runtime failures. Setting `length` to ``HTTPClientBodyLength/unknown`` will trigger the upload
+    /// to use `chunked` `Transfer-Encoding`, while using ``HTTPClientBodyLength/known(_:)-(Int64)`` will use `Content-Length`.
     ///
     /// - parameters:
     ///     - bytes: The bytes of the request body.
@@ -408,24 +408,7 @@ extension Optional where Wrapped == HTTPClientRequest.Body {
 @available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *)
 extension HTTPClientRequest.Body {
     /// The length of a HTTP request body.
-    public struct Length: Sendable {
-        /// The size of the request body is not known before starting the request
-        public static let unknown: Self = .init(storage: .unknown)
-
-        /// The size of the request body is known and exactly `count` bytes
-        @available(*, deprecated, message: "Use `known(_ count: Int64)` with an explicit Int64 argument instead")
-        public static func known(_ count: Int) -> Self {
-            .init(storage: .known(Int64(count)))
-        }
-
-        /// The size of the request body is known and exactly `count` bytes
-        public static func known(_ count: Int64) -> Self {
-            .init(storage: .known(count))
-        }
-
-        @usableFromInline
-        internal var storage: RequestBodyLength
-    }
+    public typealias Length = HTTPClientBodyLength
 }
 
 @available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *)
