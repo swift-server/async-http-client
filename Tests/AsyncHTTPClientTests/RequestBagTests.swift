@@ -1172,13 +1172,15 @@ extension RequestOptions {
         idleReadTimeout: TimeAmount? = nil,
         idleWriteTimeout: TimeAmount? = nil,
         dnsOverride: [String: String] = [:],
-        localAddress: String? = nil
+        localAddress: String? = nil,
+        decompression: HTTPClient.Decompression = .disabled
     ) -> Self {
         RequestOptions(
             idleReadTimeout: idleReadTimeout,
             idleWriteTimeout: idleWriteTimeout,
             dnsOverride: dnsOverride,
-            localAddress: localAddress
+            localAddress: localAddress,
+            decompression: decompression
         )
     }
 }
