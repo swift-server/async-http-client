@@ -18,7 +18,9 @@ import NIOCore
 import NIOEmbedded
 import NIOFoundationCompat
 import NIOHTTP1
+import NIOHTTPCompression
 import NIOPosix
+import Testing
 import XCTest
 
 @testable import AsyncHTTPClient
@@ -653,6 +655,34 @@ private actor Promise<Value: Sendable> {
                 return value
             }
         }
+    }
+}
+
+@Suite
+struct TransactionResponseLengthTests {
+    @Test func responseLengthIsUnknownWhenTheClientDecompressesTheBody() async throws {
+        let loop = NIOAsyncTestingEventLoop()
+        defer { #expect(throws: Never.self) { try loop.syncShutdownGracefully() } }
+
+        let preparedRequest = try PreparedRequest(HTTPClientRequest(url: "https://localhost/"))
+        let (transaction, responseTask) = await Transaction.makeWithResultTask(
+            request: preparedRequest,
+            requestOptions: .forTests(decompression: .enabled(limit: .none)),
+            preferredEventLoop: loop
+        )
+        transaction.willExecuteRequest(MockRequestExecutor(eventLoop: loop))
+        transaction.requestHeadSent()
+        transaction.receiveResponseHead(
+            HTTPResponseHead(
+                version: .http1_1,
+                status: .ok,
+                headers: ["content-encoding": "gzip", "content-length": "300"]
+            )
+        )
+        let response = try await responseTask.value
+        transaction.receiveResponseEnd([], trailers: nil)
+
+        #expect(response.body.length == .unknown)
     }
 }
 
