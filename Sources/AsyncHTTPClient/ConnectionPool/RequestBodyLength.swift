@@ -14,7 +14,7 @@
 
 import NIOCore
 
-/// - Note: use `HTTPClientRequest.Body.Length` if you want to expose `RequestBodyLength` publicly
+/// - Note: use `HTTPClientBodyLength` if you want to expose `RequestBodyLength` publicly
 @usableFromInline
 internal enum RequestBodyLength: Hashable, Sendable {
     /// size of the request body is not known before starting the request
