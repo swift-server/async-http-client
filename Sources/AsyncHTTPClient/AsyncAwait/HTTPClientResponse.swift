@@ -194,13 +194,13 @@ extension HTTPClientResponse {
         headers: HTTPHeaders,
         status: HTTPResponseStatus
     ) -> Int? {
-        if status == .notModified {
+        switch ResponseBodyFraming(requestMethod: requestMethod, status: status, headers: headers) {
+        case .noBody:
             return 0
-        } else if requestMethod == .HEAD {
-            return 0
-        } else {
-            let contentLength = headers["content-length"].first.flatMap { Int($0, radix: 10) }
-            return contentLength
+        case .contentLength:
+            return headers[canonicalForm: "content-length"].first.flatMap { Int($0, radix: 10) }
+        case .chunked, .untilClose, .unsupportedTransferEncoding:
+            return nil
         }
     }
 }
