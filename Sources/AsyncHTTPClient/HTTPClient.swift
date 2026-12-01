@@ -1697,6 +1697,14 @@ public struct HTTPClientError: Error, Equatable, CustomStringConvertible {
         HTTPClientError(code: .serverOfferedUnsupportedApplicationProtocol(proto))
     }
 
+    /// Whether this is a ``serverOfferedUnsupportedApplicationProtocol(_:)`` error, whatever the protocol.
+    var isServerOfferedUnsupportedApplicationProtocol: Bool {
+        if case .serverOfferedUnsupportedApplicationProtocol = self.code {
+            return true
+        }
+        return false
+    }
+
     /// The globally shared singleton ``HTTPClient`` cannot be shut down.
     public static var shutdownUnsupported: HTTPClientError {
         HTTPClientError(code: .shutdownUnsupported)
