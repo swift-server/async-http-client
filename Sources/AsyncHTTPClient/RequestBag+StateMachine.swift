@@ -51,6 +51,12 @@ extension RequestBag {
             case producing
             case paused(EventLoopPromise<Void>?)
             case finished
+
+            /// The backpressure promise a request body writer waits on, if the stream is paused.
+            var pausedWritePromise: EventLoopPromise<Void>? {
+                guard case .paused(let promise) = self else { return nil }
+                return promise
+            }
         }
 
         fileprivate enum ResponseStreamState {
@@ -324,8 +330,18 @@ extension RequestBag.StateMachine {
     enum ReceiveResponseHeadAction {
         case none
         case forwardResponseHead(HTTPResponseHead)
-        case signalBodyDemand(HTTPRequestExecutor)
-        case redirect(HTTPRequestExecutor, RedirectHandler<Delegate.Response>, HTTPResponseHead, URL)
+        /// Read the body of a redirect response. The promise is the backpressure promise of the abandoned
+        /// request body stream, which needs to be failed.
+        case signalBodyDemand(HTTPRequestExecutor, failWritePromise: EventLoopPromise<Void>?)
+        /// Follow the redirect. The promise is the backpressure promise of the abandoned request body stream,
+        /// which needs to be failed.
+        case redirect(
+            HTTPRequestExecutor,
+            RedirectHandler<Delegate.Response>,
+            HTTPResponseHead,
+            URL,
+            failWritePromise: EventLoopPromise<Void>?
+        )
     }
 
     /// The response head has been received.
@@ -353,10 +369,16 @@ extension RequestBag.StateMachine {
                 switch head.contentLength {
                 case .some(0...(HTTPClient.maxBodySizeRedirectResponse)), .none:
                     self.state = .redirected(executor, redirectHandler, 0, head, redirectURL)
-                    return .signalBodyDemand(executor)
+                    return .signalBodyDemand(executor, failWritePromise: requestState.pausedWritePromise)
                 case .some:
                     self.state = .finished(error: HTTPClientError.cancelled)
-                    return .redirect(executor, redirectHandler, head, redirectURL)
+                    return .redirect(
+                        executor,
+                        redirectHandler,
+                        head,
+                        redirectURL,
+                        failWritePromise: requestState.pausedWritePromise
+                    )
                 }
             } else {
                 self.state = .executing(executor, requestState, .buffering(.init(), next: .askExecutorForMore))
@@ -497,7 +519,8 @@ extension RequestBag.StateMachine {
         case requestMoreFromExecutor(HTTPRequestExecutor)
         case consume(ByteBuffer)
         case finishStream
-        case failTask(Error, executorToCancel: HTTPRequestExecutor?)
+        /// Fail the task. The promise is an optional backpressure promise, that needs to be failed.
+        case failTask(Error, executorToCancel: HTTPRequestExecutor?, failWritePromise: EventLoopPromise<Void>?)
         case doNothing
     }
 
@@ -519,15 +542,19 @@ extension RequestBag.StateMachine {
                 "Invalid state: Must have received response head, before this method is called for the first time"
             )
 
-        case .executing(_, _, .buffering(_, next: .error(let connectionError))):
+        case .executing(_, let requestState, .buffering(_, next: .error(let connectionError))):
             // if an error was received from the connection, we fail the task with the one
             // from the connection, since it happened first.
             self.state = .finished(error: connectionError)
-            return .failTask(connectionError, executorToCancel: nil)
+            return .failTask(
+                connectionError,
+                executorToCancel: nil,
+                failWritePromise: requestState.pausedWritePromise
+            )
 
-        case .executing(let executor, _, .buffering(_, _)):
+        case .executing(let executor, let requestState, .buffering(_, _)):
             self.state = .finished(error: error)
-            return .failTask(error, executorToCancel: executor)
+            return .failTask(error, executorToCancel: executor, failWritePromise: requestState.pausedWritePromise)
 
         case .executing(_, _, .waitingForRemote), .executing(_, _, .endReceived):
             preconditionFailure(
@@ -586,9 +613,9 @@ extension RequestBag.StateMachine {
             self.state = .finished(error: nil)
             return .finishStream
 
-        case .executing(_, _, .buffering(_, next: .error(let error))):
+        case .executing(_, let requestState, .buffering(_, next: .error(let error))):
             self.state = .finished(error: error)
-            return .failTask(error, executorToCancel: nil)
+            return .failTask(error, executorToCancel: nil, failWritePromise: requestState.pausedWritePromise)
 
         case .executing(_, _, .waitingForRemote):
             preconditionFailure(
@@ -641,7 +668,8 @@ extension RequestBag.StateMachine {
     }
 
     enum FailAction {
-        case failTask(Error, HTTPRequestScheduler?, HTTPRequestExecutor?)
+        /// Fail the task. The promise is an optional backpressure promise, that needs to be failed.
+        case failTask(Error, HTTPRequestScheduler?, HTTPRequestExecutor?, failWritePromise: EventLoopPromise<Void>?)
         case cancelExecutor(HTTPRequestExecutor)
         case none
     }
@@ -650,27 +678,27 @@ extension RequestBag.StateMachine {
         switch self.state {
         case .initialized:
             self.state = .finished(error: error)
-            return .failTask(error, nil, nil)
+            return .failTask(error, nil, nil, failWritePromise: nil)
         case .queued(let queuer, _):
             self.state = .finished(error: error)
-            return .failTask(error, queuer, nil)
+            return .failTask(error, queuer, nil, failWritePromise: nil)
         case .executing(let executor, let requestState, .buffering(_, next: .eof)):
             self.state = .executing(executor, requestState, .buffering(.init(), next: .error(error)))
             return .cancelExecutor(executor)
-        case .executing(let executor, _, .buffering(_, next: .askExecutorForMore)):
+        case .executing(let executor, let requestState, .buffering(_, next: .askExecutorForMore)):
             self.state = .finished(error: error)
-            return .failTask(error, nil, executor)
+            return .failTask(error, nil, executor, failWritePromise: requestState.pausedWritePromise)
         case .executing(let executor, _, .buffering(_, next: .error(_))):
             // this would override another error, let's keep the first one
             return .cancelExecutor(executor)
-        case .executing(let executor, _, .initialized),
-            .executing(let executor, _, .waitingForRemote),
-            .executing(let executor, _, .endReceived):
+        case .executing(let executor, let requestState, .initialized),
+            .executing(let executor, let requestState, .waitingForRemote),
+            .executing(let executor, let requestState, .endReceived):
             self.state = .finished(error: error)
-            return .failTask(error, nil, executor)
+            return .failTask(error, nil, executor, failWritePromise: requestState.pausedWritePromise)
         case .redirected:
             self.state = .finished(error: error)
-            return .failTask(error, nil, nil)
+            return .failTask(error, nil, nil, failWritePromise: nil)
         case .finished(.none):
             // An error occurred after the request has finished. Ignore...
             return .none
@@ -686,7 +714,7 @@ extension RequestBag.StateMachine {
                 }
             }()
             self.state = .finished(error: realError)
-            return .failTask(realError, nil, nil)
+            return .failTask(realError, nil, nil, failWritePromise: nil)
         case .finished(.some(_)):
             // this might happen, if the stream consumer has failed... let's just drop the data
             return .none
