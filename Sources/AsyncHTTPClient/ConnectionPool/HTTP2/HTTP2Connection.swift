@@ -84,6 +84,10 @@ final class HTTP2Connection {
     /// we want to close the connection. The channels shall than cancel their currently running
     /// request. This property must only be accessed from the connections `EventLoop`.
     private var openStreams = Set<ChannelBox>()
+
+    /// Whether the server's first `SETTINGS` did not arrive before the deadline given to `_start0`.
+    private var settingsDeadlineExceeded = false
+
     let id: HTTPConnectionPool.Connection.ID
     let decompression: HTTPClient.Decompression
     let maximumConnectionUses: Int?
@@ -134,7 +138,8 @@ final class HTTP2Connection {
         decompression: HTTPClient.Decompression,
         maximumConnectionUses: Int?,
         logger: Logger,
-        streamChannelDebugInitializer: (@Sendable (Channel) -> EventLoopFuture<Void>)? = nil
+        streamChannelDebugInitializer: (@Sendable (Channel) -> EventLoopFuture<Void>)? = nil,
+        settingsDeadline: NIODeadline? = nil
     ) -> EventLoopFuture<(HTTP2Connection, Int)>.Isolated {
         let connection = HTTP2Connection(
             channel: channel,
@@ -146,7 +151,7 @@ final class HTTP2Connection {
             streamChannelDebugInitializer: streamChannelDebugInitializer
         )
 
-        return connection._start0().assumeIsolated().map { maxStreams in
+        return connection._start0(settingsDeadline: settingsDeadline).assumeIsolated().map { maxStreams in
             (connection, maxStreams)
         }
     }
@@ -201,7 +206,12 @@ final class HTTP2Connection {
         }
     }
 
-    func _start0() -> EventLoopFuture<Int> {
+    /// Starts the connection. It is ready once the server's first `SETTINGS` arrived.
+    ///
+    /// - Parameter settingsDeadline: When the server has not sent its `SETTINGS` by then, the channel is
+    ///   closed and the start fails with `HTTPClientError.connectTimeout`. Without it a server that negotiated
+    ///   `h2` and stays silent keeps a half-started connection in the pool.
+    func _start0(settingsDeadline: NIODeadline? = nil) -> EventLoopFuture<Int> {
         self.channel.eventLoop.assertInEventLoop()
 
         let readyToAcceptConnectionsPromise = self.channel.eventLoop.makePromise(of: Int.self)
@@ -213,7 +223,10 @@ final class HTTP2Connection {
                 preconditionFailure("invalid state \(self.state)")
             case .starting(let readyToAcceptConnectionsPromise):
                 self.state = .closed
-                readyToAcceptConnectionsPromise.fail(HTTPClientError.remoteConnectionClosed)
+                readyToAcceptConnectionsPromise.fail(
+                    self.settingsDeadlineExceeded
+                        ? HTTPClientError.connectTimeout : HTTPClientError.remoteConnectionClosed
+                )
             case .active, .closing:
                 self.state = .closed
                 self.delegate.http2ConnectionClosed(self.id)
@@ -238,9 +251,19 @@ final class HTTP2Connection {
             try sync.addHandler(http2Handler, position: .last)
             try sync.addHandler(idleHandler, position: .last)
             try sync.addHandler(self.multiplexer, position: .last)
+            try sync.addHandler(HTTP2ConnectionErrorHandler(), position: .last)
         } catch {
             self.channel.close(mode: .all, promise: nil)
             readyToAcceptConnectionsPromise.fail(error)
+        }
+
+        if let settingsDeadline {
+            let timeout = self.channel.eventLoop.assumeIsolated().scheduleTask(deadline: settingsDeadline) {
+                guard case .starting = self.state else { return }
+                self.settingsDeadlineExceeded = true
+                self.channel.close(mode: .all, promise: nil)
+            }
+            readyToAcceptConnectionsPromise.futureResult.whenComplete { _ in timeout.cancel() }
         }
 
         return readyToAcceptConnectionsPromise.futureResult
@@ -399,3 +422,18 @@ extension HTTP2Connection: HTTP2IdleHandlerDelegate {
 
 @available(*, unavailable)
 extension HTTP2Connection: Sendable {}
+
+/// Closes the connection on an error of the connection as a whole. NIOHTTP2 answers such an error (for
+/// example a header block above `SETTINGS_MAX_HEADER_LIST_SIZE`) with a `GOAWAY` but leaves the channel
+/// open, so the streams would wait for their read timeout. Closing it fails them with the connection's end.
+/// Errors of one stream are left to that stream.
+final class HTTP2ConnectionErrorHandler: ChannelInboundHandler {
+    typealias InboundIn = HTTP2Frame
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        if error is NIOHTTP2Errors.StreamError {
+            return
+        }
+        context.close(mode: .all, promise: nil)
+    }
+}

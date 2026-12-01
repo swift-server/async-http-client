@@ -107,7 +107,8 @@ extension HTTPConnectionPool.ConnectionFactory {
                     maximumConnectionUses: self.clientConfiguration.maximumUsesPerConnection,
                     logger: logger,
                     streamChannelDebugInitializer:
-                        self.clientConfiguration.http2StreamChannelDebugInitializer
+                        self.clientConfiguration.http2StreamChannelDebugInitializer,
+                    settingsDeadline: deadline
                 ).whenComplete { result in
                     switch result {
                     case .success((let connection, let maximumStreams)):
