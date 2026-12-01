@@ -130,6 +130,8 @@ final class HTTP2ConnectionFailureTests: XCTestCase {
             usleep(10_000)
         }
         XCTAssertEqual(server.openConnections, 0, "the client kept the half-started connection open")
+        // Without the deadline the pool waits for that connection on shutdown, so the server ends it here.
+        server.closeConnections()
     }
 }
 
@@ -150,18 +152,27 @@ private final class LargeResponseHeaderHandler: ChannelInboundHandler {
 private final class SilentHTTP2Server {
     let channel: Channel
     private let open = NIOLockedValueBox(0)
+    private let children = NIOLockedValueBox<[Channel]>([])
 
     var port: Int { self.channel.localAddress!.port! }
     var openConnections: Int { self.open.withLockedValue { $0 } }
+
+    func closeConnections() {
+        for child in self.children.withLockedValue({ $0 }) {
+            child.close(promise: nil)
+        }
+    }
 
     init(group: EventLoopGroup) throws {
         var tls = TestTLS.serverConfiguration
         tls.applicationProtocols = ["h2"]
         let context = try NIOSSLContext(configuration: tls)
         let open = self.open
+        let children = self.children
         self.channel = try ServerBootstrap(group: group)
             .childChannelInitializer { channel in
                 open.withLockedValue { $0 += 1 }
+                children.withLockedValue { $0.append(channel) }
                 channel.closeFuture.whenComplete { _ in open.withLockedValue { $0 -= 1 } }
                 return channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: context))
