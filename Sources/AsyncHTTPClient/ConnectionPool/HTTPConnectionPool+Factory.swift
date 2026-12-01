@@ -715,7 +715,7 @@ extension ConnectionPool.Key {
 extension ConnectionTarget {
     fileprivate var sslServerHostname: String? {
         switch self {
-        case .domain(let domain, _): return domain
+        case .domain(let domain, _): return domain.withoutTrailingDot
         case .ipAddress, .unixSocket: return nil
         }
     }

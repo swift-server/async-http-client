@@ -88,17 +88,66 @@ enum ConnectionPool {
     }
 }
 
+extension String {
+    /// The host as a DNS override key is compared: lowercased, without one trailing dot and without the
+    /// square brackets of an IPv6 literal. `Example.COM.` and `example.com` name the same host, and so do
+    /// `[::1]` and `::1`.
+    var normalizedForDNSOverride: String {
+        var host = self.lowercased()
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        if host.hasSuffix("."), host.count > 1 {
+            host.removeLast()
+        }
+        return host
+    }
+
+    /// The host without one trailing dot, as it goes in the TLS SNI extension (RFC 6066, section 3).
+    var withoutTrailingDot: String {
+        guard self.hasSuffix("."), self.count > 1 else { return self }
+        return String(self.dropLast())
+    }
+}
+
 extension DeconstructedURL {
+    /// The override destination of this URL's host. The keys and the host are compared after
+    /// `normalizedForDNSOverride`, and a key written exactly as the host wins over one that only matches
+    /// once normalized.
+    func dnsOverrideDestination(in dnsOverride: [String: String]) -> String? {
+        guard !dnsOverride.isEmpty, let originalHost = self.connectionTarget.host else {
+            return nil
+        }
+        if let destination = dnsOverride[originalHost] {
+            return destination
+        }
+        let host = originalHost.normalizedForDNSOverride
+        return dnsOverride.keys.sorted().first { $0.normalizedForDNSOverride == host }.flatMap { dnsOverride[$0] }
+    }
+
+    /// Throws ``HTTPClientError/emptyHost`` when this URL's host is overridden with an empty destination,
+    /// which names no host to connect to.
+    func validateDNSOverride(_ dnsOverride: [String: String]) throws {
+        if let destination = self.dnsOverrideDestination(in: dnsOverride), destination.isEmpty {
+            throw HTTPClientError.emptyHost
+        }
+    }
+
     func applyDNSOverride(_ dnsOverride: [String: String]) -> (ConnectionTarget, serverNameIndicatorOverride: String?) {
         guard
             let originalHost = self.connectionTarget.host,
-            let hostOverride = dnsOverride[originalHost]
+            let hostOverride = self.dnsOverrideDestination(in: dnsOverride),
+            // Refused by `validateDNSOverride(_:)` before a key is made.
+            !hostOverride.isEmpty
         else {
             return (self.connectionTarget, nil)
         }
+        // An IP literal is never a server name, with or without the brackets of an IPv6 URL host. The
+        // certificate is then checked against the address connected to.
+        let isIPLiteral = originalHost.normalizedForDNSOverride.isIPAddress
         return (
             .init(remoteHost: hostOverride, port: self.connectionTarget.port ?? self.scheme.defaultPort),
-            serverNameIndicatorOverride: originalHost.isIPAddress ? nil : originalHost
+            serverNameIndicatorOverride: isIPLiteral ? nil : originalHost.withoutTrailingDot
         )
     }
 }

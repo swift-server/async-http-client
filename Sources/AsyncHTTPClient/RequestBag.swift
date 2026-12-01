@@ -96,6 +96,7 @@ final class RequestBag<Delegate: HTTPClientResponseDelegate & Sendable>: Sendabl
         requestOptions: RequestOptions,
         delegate: Delegate
     ) throws {
+        try request.deconstructedURL.validateDNSOverride(requestOptions.dnsOverride)
         self.poolKey = .init(
             request,
             dnsOverride: requestOptions.dnsOverride,
