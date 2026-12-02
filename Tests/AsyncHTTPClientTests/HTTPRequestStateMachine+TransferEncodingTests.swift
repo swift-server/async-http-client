@@ -24,9 +24,7 @@ struct HTTPRequestStateMachineTransferEncodingTests {
         // RFC 9112 §7.4: "If the TE field value is empty or if no TE field is present, the only
         // acceptable transfer coding is chunked."
         let action = HTTPRequestStateMachine.action(receiving: .response(transferEncoding: "gzip"))
-        withKnownIssue {
-            #expect(action.failsTheRequestAndClosesTheConnection)
-        }
+        #expect(action.failureClosingTheConnection == .unsupportedResponseTransferEncoding)
     }
 
     @Test func gzipTransferEncodingFailsTheRequestWhileTheRequestBodyStreams() {
@@ -37,9 +35,7 @@ struct HTTPRequestStateMachineTransferEncodingTests {
             inResponseTo: .POST,
             requestBody: .stream
         )
-        withKnownIssue {
-            #expect(action.failsTheRequestAndClosesTheConnection)
-        }
+        #expect(action.failureClosingTheConnection == .unsupportedResponseTransferEncoding)
     }
 
     @Test func chunkedIsForwarded() {
@@ -76,7 +72,7 @@ extension HTTPRequestStateMachine {
 }
 
 extension HTTPRequestStateMachine.Action {
-    fileprivate var failsTheRequestAndClosesTheConnection: Bool {
-        if case .failRequest(_, .close(nil)) = self { true } else { false }
+    fileprivate var failureClosingTheConnection: HTTPClientError? {
+        if case .failRequest(let error as HTTPClientError, .close(nil)) = self { error } else { nil }
     }
 }

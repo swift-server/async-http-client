@@ -1525,6 +1525,7 @@ public struct HTTPClientError: Error, Equatable, CustomStringConvertible {
         case invalidDNSOverridesConfiguration
         case invalidLocalAddress
         case invalidProxyConfiguration
+        case unsupportedResponseTransferEncoding
         case internalStateFailure(file: String, line: UInt)
     }
 
@@ -1622,6 +1623,8 @@ public struct HTTPClientError: Error, Equatable, CustomStringConvertible {
             return "Invalid local address"
         case .invalidProxyConfiguration:
             return "The proxy configuration is not valid"
+        case .unsupportedResponseTransferEncoding:
+            return "Invalid response Transfer-Encoding"
         case .internalStateFailure(let file, let line):
             return
                 "An internal state failure has occurred (File: \(file), line: \(line)). Please open an issue with a reproducer if possible"
@@ -1730,6 +1733,10 @@ public struct HTTPClientError: Error, Equatable, CustomStringConvertible {
 
     /// The proxy configuration is not valid.
     public static let invalidProxyConfiguration = HTTPClientError(code: .invalidProxyConfiguration)
+
+    /// The response's `Transfer-Encoding` can't be framed: its final coding isn't `chunked`, or it applies
+    /// `chunked` more than once. The client can't decode any other transfer coding.
+    public static let unsupportedResponseTransferEncoding = HTTPClientError(code: .unsupportedResponseTransferEncoding)
 
     /// A state machine has reached an unsupported state, that wasn't considered when implementing.
     public static func internalStateFailure(file: String = #fileID, line: UInt = #line) -> HTTPClientError {

@@ -65,7 +65,7 @@ struct HTTPRequestStateMachine {
 
     fileprivate enum ResponseState {
         /// A response head has not been received yet.
-        case waitingForHead
+        case waitingForHead(requestMethod: HTTPMethod)
         /// A response head has been received and we are ready to consume more data off the wire
         case receivingBody(HTTPResponseHead, ResponseStreamState)
         /// A response end has been received. We don't expect more bytes from the wire.
@@ -362,14 +362,14 @@ struct HTTPRequestStateMachine {
                 "A request body stream end is only expected if we are in state request streaming. Invalid state: \(self.state)"
             )
 
-        case .running(.streaming(let expectedBodyLength, let sentBodyBytes, _), .waitingForHead):
+        case .running(.streaming(let expectedBodyLength, let sentBodyBytes, _), .waitingForHead(let requestMethod)):
             if let expected = expectedBodyLength, expected != sentBodyBytes {
                 let error = HTTPClientError.bodyLengthMismatch
                 self.state = .failed(error)
                 return .failRequest(error, .close(promise))
             }
 
-            self.state = .running(.endSent, .waitingForHead)
+            self.state = .running(.endSent, .waitingForHead(requestMethod: requestMethod))
             return .sendRequestEnd(trailers: trailers, promise, .none)
 
         case .running(
@@ -541,6 +541,13 @@ struct HTTPRequestStateMachine {
             preconditionFailure(
                 "How can we receive a response head before sending a request head ourselves \(self.state)"
             )
+
+        case .running(_, .waitingForHead(let requestMethod))
+        where ResponseBodyFraming(requestMethod: requestMethod, status: head.status, headers: head.headers)
+            == .unsupportedTransferEncoding:
+            let error = HTTPClientError.unsupportedResponseTransferEncoding
+            self.state = .failed(error)
+            return .failRequest(error, .close(nil))
 
         case .running(.streaming(let expectedBodyLength, let sentBodyBytes, producer: .paused), .waitingForHead):
             self.state = .running(
@@ -777,12 +784,12 @@ struct HTTPRequestStateMachine {
         let length = metadata.body.expectedLength
         if length == 0 {
             // no body
-            self.state = .running(.endSent, .waitingForHead)
+            self.state = .running(.endSent, .waitingForHead(requestMethod: head.method))
             return .sendRequestHead(head, sendEnd: true)
         } else {
             self.state = .running(
                 .streaming(expectedBodyLength: length, sentBodyBytes: 0, producer: .paused),
-                .waitingForHead
+                .waitingForHead(requestMethod: head.method)
             )
             return .sendRequestHead(head, sendEnd: false)
         }
