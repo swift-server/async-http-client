@@ -84,7 +84,8 @@ public struct HTTPClientResponse: Sendable {
         headers: HTTPHeaders,
         transaction: Transaction,
         body: TransactionBody,
-        history: [HTTPClientRequestResponse]
+        history: [HTTPClientRequestResponse],
+        decompression: HTTPClient.Decompression
     ) {
         self.init(
             version: version,
