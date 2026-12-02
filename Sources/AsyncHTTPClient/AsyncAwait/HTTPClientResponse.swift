@@ -95,10 +95,11 @@ public struct HTTPClientResponse: Sendable {
                 .transaction(
                     body,
                     transaction,
-                    expectedContentLength: HTTPClientResponse.expectedContentLength(
-                        requestMethod: requestMethod,
+                    length: HTTPClientBodyLength(
+                        responseTo: requestMethod,
+                        status: status,
                         headers: headers,
-                        status: status
+                        decompression: decompression
                     )
                 )
             ),
@@ -149,21 +150,35 @@ extension HTTPClientResponse {
             self.storage = storage
         }
 
+        /// The length of a response body.
+        public typealias Length = HTTPClientBodyLength
+
+        /// The number of bytes this body yields, if the response fixed it before the body began.
+        ///
+        /// A known length is enforced: iterating the body yields exactly that many bytes or throws.
+        ///
+        /// This describes the body, not the `Content-Length` header field. A response to a `HEAD` request,
+        /// a successful response to a `CONNECT` request, and one with a 1xx, 204 or 304 status have a known
+        /// length of 0 whatever the field says. Any other response to a `CONNECT` request, and a body that
+        /// the client may decompress, have an ``HTTPClientBodyLength/unknown`` length. To forward the field
+        /// itself, read it from ``HTTPClientResponse/headers``.
+        ///
+        /// The server chooses this value, so check it against your own limit before allocating for it.
+        public var length: Length {
+            switch self.storage {
+            case .transaction(_, _, let length), .anyAsyncSequence(_, let length):
+                length
+            }
+        }
+
         /// Accumulates `Body` of `ByteBuffer`s into a single `ByteBuffer`.
         /// - Parameters:
         ///   - maxBytes: The maximum number of bytes this method is allowed to accumulate
         /// - Throws: `NIOTooManyBytesError` if the the sequence contains more than `maxBytes`.
         /// - Returns: the number of bytes collected over time
         @inlinable public func collect(upTo maxBytes: Int) async throws -> ByteBuffer {
-            switch self.storage {
-            case .transaction(_, _, let expectedContentLength):
-                if let contentLength = expectedContentLength {
-                    if contentLength > maxBytes {
-                        throw NIOTooManyBytesError(maxBytes: maxBytes)
-                    }
-                }
-            case .anyAsyncSequence:
-                break
+            if let knownCount = self.length.knownCount, knownCount > maxBytes {
+                throw NIOTooManyBytesError(maxBytes: maxBytes)
             }
 
             /// calling collect function within here in order to ensure the correct nested type
@@ -188,21 +203,46 @@ extension HTTPClientResponse {
     }
 }
 
-@available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *)
-extension HTTPClientResponse {
-    static func expectedContentLength(
-        requestMethod: HTTPMethod,
+extension HTTPClientBodyLength {
+    init(
+        responseTo requestMethod: HTTPMethod,
+        status: HTTPResponseStatus,
         headers: HTTPHeaders,
-        status: HTTPResponseStatus
-    ) -> Int? {
-        if status == .notModified {
-            return 0
-        } else if requestMethod == .HEAD {
-            return 0
-        } else {
-            let contentLength = headers["content-length"].first.flatMap { Int($0, radix: 10) }
-            return contentLength
+        decompression: HTTPClient.Decompression
+    ) {
+        // RFC 9112 §6.3 rules 1 and 2: these responses have no content, whatever their framing fields say.
+        if requestMethod == .HEAD || (requestMethod == .CONNECT && (200..<300).contains(status.code)) {
+            self = .known(Int64(0))
+            return
         }
+        switch status.code {
+        case 100..<200, 204, 304:
+            self = .known(Int64(0))
+            return
+        default:
+            break
+        }
+
+        // NIOHTTP1's `HTTPResponseDecoder` skips the body of every CONNECT response, not only a 2xx one,
+        // so a non-2xx one can't promise its `Content-Length` until that's fixed. `Transfer-Encoding`
+        // takes precedence over `Content-Length` (RFC 9112 §6.3 rule 3). The transport has already
+        // rejected a malformed or contradictory value; read it as it does.
+        guard requestMethod != .CONNECT,
+            !headers.contains(name: "transfer-encoding"),
+            !Self.mayBeDecompressed(decompression: decompression, headers: headers),
+            let contentLength = headers[canonicalForm: "content-length"].first.flatMap({ Int64($0, radix: 10) })
+        else {
+            self = .unknown
+            return
+        }
+        self = .known(contentLength)
+    }
+
+    private static func mayBeDecompressed(decompression: HTTPClient.Decompression, headers: HTTPHeaders) -> Bool {
+        guard case .enabled = decompression else {
+            return false
+        }
+        return headers[canonicalForm: "content-encoding"].contains { $0.lowercased() != "identity" }
     }
 }
 
@@ -218,8 +258,8 @@ typealias TransactionBody = NIOThrowingAsyncSequenceProducer<
 @available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *)
 extension HTTPClientResponse.Body {
     @usableFromInline enum Storage: Sendable {
-        case transaction(TransactionBody, Transaction, expectedContentLength: Int?)
-        case anyAsyncSequence(AnyAsyncSequence<ByteBuffer>)
+        case transaction(TransactionBody, Transaction, length: HTTPClientBodyLength)
+        case anyAsyncSequence(AnyAsyncSequence<ByteBuffer>, length: HTTPClientBodyLength)
     }
 }
 
@@ -231,7 +271,7 @@ extension HTTPClientResponse.Body.Storage: AsyncSequence {
         switch self {
         case .transaction(let transaction, _, _):
             return .transaction(transaction.makeAsyncIterator())
-        case .anyAsyncSequence(let anyAsyncSequence):
+        case .anyAsyncSequence(let anyAsyncSequence, _):
             return .anyAsyncSequence(anyAsyncSequence.makeAsyncIterator())
         }
     }
@@ -265,17 +305,24 @@ extension HTTPClientResponse.Body {
     }
 
     public init() {
-        self = .stream(EmptyCollection<ByteBuffer>().async)
+        self = .stream(EmptyCollection<ByteBuffer>().async, length: .known(Int64(0)))
     }
 
     @inlinable public static func stream<SequenceOfBytes>(
         _ sequenceOfBytes: SequenceOfBytes
     ) -> Self where SequenceOfBytes: AsyncSequence & Sendable, SequenceOfBytes.Element == ByteBuffer {
-        Self(storage: .anyAsyncSequence(AnyAsyncSequence(sequenceOfBytes.singleIteratorPrecondition)))
+        .stream(sequenceOfBytes, length: .unknown)
     }
 
     public static func bytes(_ byteBuffer: ByteBuffer) -> Self {
-        .stream(CollectionOfOne(byteBuffer).async)
+        .stream(CollectionOfOne(byteBuffer).async, length: .known(Int64(byteBuffer.readableBytes)))
+    }
+
+    @inlinable static func stream<SequenceOfBytes>(
+        _ sequenceOfBytes: SequenceOfBytes,
+        length: Length
+    ) -> Self where SequenceOfBytes: AsyncSequence & Sendable, SequenceOfBytes.Element == ByteBuffer {
+        Self(storage: .anyAsyncSequence(AnyAsyncSequence(sequenceOfBytes.singleIteratorPrecondition), length: length))
     }
 }
 

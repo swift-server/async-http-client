@@ -62,3 +62,14 @@ final class HTTPClientResponseTests: XCTestCase {
         XCTAssertEqual(response, nil)
     }
 }
+
+extension HTTPClientResponse {
+    fileprivate static func expectedContentLength(
+        requestMethod: HTTPMethod,
+        headers: HTTPHeaders,
+        status: HTTPResponseStatus
+    ) -> Int64? {
+        HTTPClientBodyLength(responseTo: requestMethod, status: status, headers: headers, decompression: .disabled)
+            .knownCount
+    }
+}
