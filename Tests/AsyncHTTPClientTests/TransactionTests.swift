@@ -18,7 +18,9 @@ import NIOCore
 import NIOEmbedded
 import NIOFoundationCompat
 import NIOHTTP1
+import NIOHTTPCompression
 import NIOPosix
+import Testing
 import XCTest
 
 @testable import AsyncHTTPClient
@@ -653,6 +655,44 @@ private actor Promise<Value: Sendable> {
                 return value
             }
         }
+    }
+}
+
+@Suite
+struct TransactionResponseLengthTests {
+    @Test func responseLengthIsUnknownWhenTheClientDecompressesTheBody() async throws {
+        let response = try await self.response(
+            headers: ["content-encoding": "br", "content-length": "300"],
+            decompression: .enabled(limit: .none)
+        )
+        #expect(response.body.length == .unknown)
+    }
+
+    @Test func collectThrowsBeforeReadingAKnownLengthAboveTheLimit() async throws {
+        let response = try await self.response(headers: ["content-length": "300"])
+        await #expect(throws: NIOTooManyBytesError(maxBytes: 299)) { try await response.body.collect(upTo: 299) }
+    }
+}
+
+extension TransactionResponseLengthTests {
+    fileprivate func response(
+        headers: HTTPHeaders,
+        decompression: HTTPClient.Decompression = .disabled
+    ) async throws -> HTTPClientResponse {
+        let loop = NIOAsyncTestingEventLoop()
+        defer { #expect(throws: Never.self) { try loop.syncShutdownGracefully() } }
+
+        let (transaction, responseTask) = await Transaction.makeWithResultTask(
+            request: try PreparedRequest(HTTPClientRequest(url: "https://localhost/")),
+            requestOptions: .fromClientConfiguration(HTTPClient.Configuration(decompression: decompression)),
+            preferredEventLoop: loop
+        )
+        transaction.willExecuteRequest(MockRequestExecutor(eventLoop: loop))
+        transaction.requestHeadSent()
+        transaction.receiveResponseHead(HTTPResponseHead(version: .http1_1, status: .ok, headers: headers))
+        let response = try await responseTask.value
+        transaction.receiveResponseEnd([], trailers: nil)
+        return response
     }
 }
 
