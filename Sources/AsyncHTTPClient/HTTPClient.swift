@@ -923,7 +923,8 @@ public final class HTTPClient: Sendable {
         ///
         /// When set, all outgoing connections will bind to this address before connecting.
         /// The value should be an IP address string (e.g. `"192.168.1.10"` or `"::1"`).
-        /// Port 0 (OS-assigned ephemeral port) is always used.
+        /// Port 0 (OS-assigned ephemeral port) is always used. To bind a specific source port,
+        /// set ``HTTPClientRequest/localPort`` on an individual request.
         ///
         /// This is most commonly used on multi-NIC systems where you want traffic to take a
         /// specific network path which is not the choice the routing table would make by
@@ -1524,6 +1525,8 @@ public struct HTTPClientError: Error, Equatable, CustomStringConvertible {
         case invalidHTTPVersionConfiguration
         case invalidDNSOverridesConfiguration
         case invalidLocalAddress
+        case invalidLocalPort
+        case localPortRequiresLocalAddress
         case invalidProxyConfiguration
         case internalStateFailure(file: String, line: UInt)
     }
@@ -1620,6 +1623,10 @@ public struct HTTPClientError: Error, Equatable, CustomStringConvertible {
                 "The DNS overrides specified in the configuration are not valid. Please specify in the format hostname1:ip1,hostname2:ip2"
         case .invalidLocalAddress:
             return "Invalid local address"
+        case .invalidLocalPort:
+            return "Invalid local port. The local port must be in the range 0...65535"
+        case .localPortRequiresLocalAddress:
+            return "A local port can only be bound together with a local address"
         case .invalidProxyConfiguration:
             return "The proxy configuration is not valid"
         case .internalStateFailure(let file, let line):
@@ -1727,6 +1734,12 @@ public struct HTTPClientError: Error, Equatable, CustomStringConvertible {
 
     /// The local address specified is not a valid IP address.
     public static let invalidLocalAddress = HTTPClientError(code: .invalidLocalAddress)
+
+    /// The local port specified is outside of the valid port range `0...65535`.
+    public static let invalidLocalPort = HTTPClientError(code: .invalidLocalPort)
+
+    /// A non-zero local port was specified without a local address to bind it to.
+    public static let localPortRequiresLocalAddress = HTTPClientError(code: .localPortRequiresLocalAddress)
 
     /// The proxy configuration is not valid.
     public static let invalidProxyConfiguration = HTTPClientError(code: .invalidProxyConfiguration)
