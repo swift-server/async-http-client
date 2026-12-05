@@ -64,7 +64,9 @@ public struct HTTPClientRequest: Sendable {
     ///
     /// A non-zero port requires a local address, set either on this request or in
     /// ``HTTPClient/Configuration/localAddress``. Only one connection can use a given port at a
-    /// time, so concurrent requests with the same port may fail with `EADDRINUSE`.
+    /// time, so HTTP/1.1 requests with the same port are sent one after another on a single connection.
+    /// This does not hold for requests that require a specific event loop
+    /// (``HTTPClient/EventLoopPreference/delegateAndChannel(on:)``), which may fail with `EADDRINUSE`.
     /// Defaults to `nil` (OS-assigned port).
     public var localPort: Int?
 

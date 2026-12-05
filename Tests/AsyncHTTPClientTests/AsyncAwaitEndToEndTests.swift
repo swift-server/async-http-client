@@ -20,12 +20,12 @@ import NIOPosix
 import NIOSSL
 import XCTest
 
+@testable import AsyncHTTPClient
+
 #if canImport(Network)
 import Network
 import NIOTransportServices
 #endif
-
-@testable import AsyncHTTPClient
 
 private func makeDefaultHTTPClient(
     eventLoopGroupProvider: HTTPClient.EventLoopGroupProvider = .singleton
@@ -1487,6 +1487,40 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
         try await group.shutdownGracefully()
     }
     #endif
+
+    func testLocalPortBinding_concurrentRequestsWithSamePortShareOneConnection() async throws {
+        let bin = HTTPBin(.http1_1(ssl: false))
+        defer { XCTAssertNoThrow(try bin.shutdown()) }
+
+        let localPort = try reserveEphemeralPort()
+
+        var config = HTTPClient.Configuration()
+            .enableFastFailureModeForTesting()
+        config.localAddress = "127.0.0.1"
+
+        let client = HTTPClient(eventLoopGroupProvider: .singleton, configuration: config)
+        defer { XCTAssertNoThrow(try client.syncShutdown()) }
+
+        // Without a limit of one connection, these would dial in parallel and all but the first
+        // would fail to bind the port.
+        let ports = try await withThrowingTaskGroup(of: String?.self) { group in
+            for _ in 0..<10 {
+                group.addTask {
+                    var request = HTTPClientRequest(url: "http://127.0.0.1:\(bin.port)/echo-client-port")
+                    request.localPort = localPort
+
+                    let response = try await client.execute(request, deadline: .now() + .seconds(10))
+                    XCTAssertEqual(response.status, .ok)
+
+                    var body = try await response.body.collect(upTo: 1024)
+                    let requestInfo = try body.readJSONDecodable(RequestInfo.self, length: body.readableBytes)
+                    return requestInfo?.data
+                }
+            }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+        XCTAssertEqual(ports, Array(repeating: "\(localPort)", count: 10))
+    }
 
     func testLocalPortBinding_differentPortsPerRequestOnSameClient() async throws {
         let bin = HTTPBin(.http1_1(ssl: false))
