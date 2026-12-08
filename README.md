@@ -145,8 +145,8 @@ do {
     let response = try await HTTPClient.shared.execute(request, timeout: .seconds(30))
     print("HTTP head", response)
 
-    // if defined, the content-length headers announces the size of the body
-    let expectedBytes = response.headers.first(name: "content-length").flatMap(Int.init)
+    // if the response fixed the size of the body in advance, this is it
+    let expectedBytes = response.body.length.knownCount
 
     var receivedBytes = 0
     // asynchronously iterates over all body fragments
