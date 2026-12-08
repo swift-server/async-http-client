@@ -227,15 +227,15 @@ final class HTTP2ClientRequestHandler: ChannelDuplexHandler {
             // that the request is neither failed nor finished yet
             self.request!.resumeRequestBodyStream()
 
-        case .forwardResponseHead(let head, let pauseRequestBodyStream):
+        case .forwardResponseHead(let head, let cancelRequestBodyStream):
             // We can force unwrap the request here, as we have just validated in the state machine,
             // that the request is neither failed nor finished yet
             self.request!.receiveResponseHead(head)
-            if pauseRequestBodyStream, let request = self.request {
+            if cancelRequestBodyStream, let request = self.request {
                 // The above response head forward might lead the request to mark itself as
                 // cancelled, which in turn might pop the request of the handler. For this reason we
                 // must check if the request is still present here.
-                request.pauseRequestBodyStream()
+                self.cancelRequestBodyStream(request, context: context)
             }
 
         case .forwardResponseBodyParts(let parts):
@@ -311,6 +311,10 @@ final class HTTP2ClientRequestHandler: ChannelDuplexHandler {
         case .none:
             break
         }
+    }
+
+    private func cancelRequestBodyStream(_ request: any HTTPExecutableRequest, context: ChannelHandlerContext) {
+        request.requestBodyStreamCancelled()
     }
 
     private func runTimeoutAction(_ action: IdleReadStateMachine.Action, context: ChannelHandlerContext) {
