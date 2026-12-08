@@ -213,6 +213,14 @@ extension RequestBag.StateMachine {
         }
     }
 
+    // Not fixed yet: a cancelled body stream is only paused, so a write that waits for demand never
+    // completes. Unlike a pause, a cancel also arrives for a stream that is already paused or hasn't
+    // started, where `pauseRequestBodyStream()` traps, so only a producing stream is paused.
+    mutating func requestBodyStreamCancelled() {
+        guard case .executing(_, .producing, _) = self.state else { return }
+        self.pauseRequestBodyStream()
+    }
+
     enum WriteAction {
         case write(IOData, HTTPRequestExecutor, EventLoopFuture<Void>)
 
