@@ -102,4 +102,53 @@ struct HTTP1ClientChannelHandlerTesting {
         }
         #expect(!channel.isActive)
     }
+
+    @Test func uploadRejectedMidStream() throws {
+        let eventLoop = EmbeddedEventLoop()
+        let handler = HTTP1ClientChannelHandler(
+            eventLoop: eventLoop,
+            backgroundLogger: Logger(label: "no-op", factory: SwiftLogNoOpLogHandler.init),
+            connectionIdLoggerMetadata: "test connection"
+        )
+        let channel = EmbeddedChannel(handlers: [handler], loop: eventLoop)
+        try channel.connect(to: .init(ipAddress: "127.0.0.1", port: 80)).wait()
+
+        let request = MockHTTPExecutableRequest(
+            head: .init(version: .http1_1, method: .POST, uri: "http://localhost/"),
+            framingMetadata: RequestFramingMetadata(connectionClose: false, body: .fixedSize(8)),
+            requestOptions: .forTests(idleReadTimeout: .milliseconds(200), idleWriteTimeout: .milliseconds(100)),
+            raiseErrorIfUnimplementedMethodIsCalled: false
+        )
+        let executor = handler.requestExecutor
+        request.resumeRequestBodyStreamCallback = {
+            executor.writeRequestBodyPart(.byteBuffer(.init(bytes: 0...3)), request: request, promise: nil)
+        }
+
+        channel.write(request, promise: nil)
+        #expect(try channel.readOutbound(as: HTTPClientRequestPart.self) == .head(request.requestHead))
+        #expect(try channel.readOutbound(as: HTTPClientRequestPart.self) == .body(.byteBuffer(.init(bytes: 0...3))))
+
+        try channel.writeInbound(HTTPClientResponsePart.head(.init(version: .http1_1, status: .movedPermanently)))
+        eventLoop.advanceTime(by: .milliseconds(150))
+        let bodyEnd = eventLoop.makePromise(of: Void.self)
+        executor.finishRequestBodyStream(trailers: nil, request: request, promise: bodyEnd)
+
+        withKnownIssue("A rejection pauses the body stream and keeps the write timeout") {
+            #expect(throws: HTTPClientError.requestStreamCancelled) { try bodyEnd.futureResult.wait() }
+            #expect(
+                request.events.map(\.kind) == [
+                    .willExecuteRequest, .requestHeadSent, .resumeRequestBodyStream, .receiveResponseHead,
+                    .requestBodyStreamCancelled,
+                ]
+            )
+
+            eventLoop.advanceTime(by: .milliseconds(100))
+            guard case .fail(let error) = request.events.last else {
+                Issue.record("expected the request to fail")
+                return
+            }
+            #expect(error as? HTTPClientError == .readTimeout)
+            #expect(!channel.isActive)
+        }
+    }
 }
