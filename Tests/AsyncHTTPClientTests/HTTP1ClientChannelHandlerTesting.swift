@@ -133,22 +133,20 @@ struct HTTP1ClientChannelHandlerTesting {
         let bodyEnd = eventLoop.makePromise(of: Void.self)
         executor.finishRequestBodyStream(trailers: nil, request: request, promise: bodyEnd)
 
-        withKnownIssue("A rejection pauses the body stream and keeps the write timeout") {
-            #expect(throws: HTTPClientError.requestStreamCancelled) { try bodyEnd.futureResult.wait() }
-            #expect(
-                request.events.map(\.kind) == [
-                    .willExecuteRequest, .requestHeadSent, .resumeRequestBodyStream, .receiveResponseHead,
-                    .requestBodyStreamCancelled,
-                ]
-            )
+        #expect(throws: HTTPClientError.requestStreamCancelled) { try bodyEnd.futureResult.wait() }
+        #expect(
+            request.events.map(\.kind) == [
+                .willExecuteRequest, .requestHeadSent, .resumeRequestBodyStream, .receiveResponseHead,
+                .requestBodyStreamCancelled,
+            ]
+        )
 
-            eventLoop.advanceTime(by: .milliseconds(100))
-            guard case .fail(let error) = request.events.last else {
-                Issue.record("expected the request to fail")
-                return
-            }
-            #expect(error as? HTTPClientError == .readTimeout)
-            #expect(!channel.isActive)
+        eventLoop.advanceTime(by: .milliseconds(100))
+        guard case .fail(let error) = request.events.last else {
+            Issue.record("expected the request to fail")
+            return
         }
+        #expect(error as? HTTPClientError == .readTimeout)
+        #expect(!channel.isActive)
     }
 }
