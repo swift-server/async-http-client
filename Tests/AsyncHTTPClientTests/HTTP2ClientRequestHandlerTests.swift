@@ -812,7 +812,7 @@ class HTTP2ClientRequestHandlerTests: XCTestCase {
         XCTAssertNil(taskResult.withLockedValue { $0 }, "The task must wait for the upload to finish")
 
         // Hold the stream error as if it were queued on the task event loop.
-        channel.pipeline.fireErrorCaught(NIOHTTP2Errors.streamClosed(streamID: HTTP2StreamID(1), errorCode: .noError))
+        channel.pipeline.fireErrorCaught(NIOHTTP2Errors.streamClosed(streamID: HTTP2StreamID(1), errorCode: .cancel))
         let streamError = try XCTUnwrap(delayedFailure.error.withLockedValue { $0 })
         finishUpload.succeed(())
         eventLoop.run()
