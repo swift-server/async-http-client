@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 import Logging
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOEmbedded
 import NIOHTTP1
@@ -770,6 +771,64 @@ class HTTP2ClientRequestHandlerTests: XCTestCase {
         )
     }
 
+    func testTaskFailsWhenUploadFinishesAfterStreamError() throws {
+        let eventLoop = EmbeddedEventLoop()
+        let handler = HTTP2ClientRequestHandler(eventLoop: eventLoop)
+        let channel = EmbeddedChannel(handlers: [handler], loop: eventLoop)
+        try channel.connect(to: .init(ipAddress: "127.0.0.1", port: 80)).wait()
+
+        let finishUpload = eventLoop.makePromise(of: Void.self)
+        let body = ByteBuffer(string: "1234")
+        let request = try HTTPClient.Request(
+            url: "https://localhost/",
+            method: .POST,
+            body: .stream { writer in
+                writer.write(.byteBuffer(body)).flatMap { finishUpload.futureResult }
+            }
+        )
+        let bag = try RequestBag(
+            request: request,
+            eventLoopPreference: .delegate(on: eventLoop),
+            task: .init(eventLoop: eventLoop, logger: Logger(label: "test")),
+            redirectHandler: nil,
+            connectionDeadline: .now() + .seconds(30),
+            requestOptions: .forTests(),
+            delegate: ResponseAccumulator(request: request)
+        )
+        let delayedFailure = RequestWithDelayedFailure(bag, executor: handler.requestExecutor)
+        let taskResult = NIOLockedValueBox<Result<HTTPClient.Response, Error>?>(nil)
+        bag.task.futureResult.whenComplete { result in
+            taskResult.withLockedValue { $0 = result }
+        }
+
+        channel.write(delayedFailure, promise: nil)
+        XCTAssertEqual(try channel.readOutbound(as: HTTPClientRequestPart.self), .head(bag.requestHead))
+        XCTAssertEqual(try channel.readOutbound(as: HTTPClientRequestPart.self), .body(.byteBuffer(body)))
+
+        try channel.writeInbound(HTTPClientResponsePart.head(.init(version: .http1_1, status: .ok)))
+        channel.read()
+        try channel.writeInbound(HTTPClientResponsePart.end(nil))
+        eventLoop.run()
+        XCTAssertNil(taskResult.withLockedValue { $0 }, "The task must wait for the upload to finish")
+
+        // Hold the stream error as if it were queued on the task event loop.
+        channel.pipeline.fireErrorCaught(NIOHTTP2Errors.streamClosed(streamID: HTTP2StreamID(1), errorCode: .noError))
+        let streamError = try XCTUnwrap(delayedFailure.error.withLockedValue { $0 })
+        finishUpload.succeed(())
+        eventLoop.run()
+        bag.fail(streamError)
+        eventLoop.run()
+
+        guard let result = taskResult.withLockedValue({ $0 }) else {
+            // Complete the dropped promise so NIO can check for leaks even when the test fails.
+            delayedFailure.finishPromise.withLockedValue { $0 }?.fail(HTTPClientError.cancelled)
+            return XCTFail("The task future did not complete")
+        }
+        XCTAssertThrowsError(try result.get()) {
+            XCTAssertEqual($0 as? HTTPClientError, .requestStreamCancelled)
+        }
+    }
+
     func testSendingAndReceivingTrailers() async throws {
         let eventLoop = EmbeddedEventLoop()
         let handler = HTTP2ClientRequestHandler(eventLoop: eventLoop)
@@ -815,4 +874,58 @@ class HTTP2ClientRequestHandlerTests: XCTestCase {
         )
     }
 
+}
+
+private final class RequestWithDelayedFailure: HTTPExecutableRequest, HTTPRequestExecutor {
+    private let request: HTTPExecutableRequest
+    private let executor: HTTPRequestExecutor
+    let error = NIOLockedValueBox<Error?>(nil)
+    let finishPromise = NIOLockedValueBox<EventLoopPromise<Void>?>(nil)
+
+    init(_ request: HTTPExecutableRequest, executor: HTTPRequestExecutor) {
+        self.request = request
+        self.executor = executor
+    }
+
+    var logger: Logger { self.request.logger }
+    var requestHead: HTTPRequestHead { self.request.requestHead }
+    var requestFramingMetadata: RequestFramingMetadata { self.request.requestFramingMetadata }
+    var requestOptions: RequestOptions { self.request.requestOptions }
+
+    func willExecuteRequest(_: HTTPRequestExecutor) { self.request.willExecuteRequest(self) }
+    func requestHeadSent() { self.request.requestHeadSent() }
+    func resumeRequestBodyStream() { self.request.resumeRequestBodyStream() }
+    func pauseRequestBodyStream() { self.request.pauseRequestBodyStream() }
+    func requestBodyStreamSent() { self.request.requestBodyStreamSent() }
+    func receiveResponseHead(_ head: HTTPResponseHead) { self.request.receiveResponseHead(head) }
+    func receiveResponseBodyParts(_ buffer: CircularBuffer<ByteBuffer>) {
+        self.request.receiveResponseBodyParts(buffer)
+    }
+    func receiveResponseEnd(_ buffer: CircularBuffer<ByteBuffer>?, trailers: HTTPHeaders?) {
+        self.request.receiveResponseEnd(buffer, trailers: trailers)
+    }
+    func fail(_ error: Error) {
+        self.error.withLockedValue { $0 = error }
+    }
+
+    func writeRequestBodyPart(_ data: IOData, request _: HTTPExecutableRequest, promise: EventLoopPromise<Void>?) {
+        self.executor.writeRequestBodyPart(data, request: self, promise: promise)
+    }
+
+    func finishRequestBodyStream(
+        trailers: HTTPHeaders?,
+        request _: HTTPExecutableRequest,
+        promise: EventLoopPromise<Void>?
+    ) {
+        self.finishPromise.withLockedValue { $0 = promise }
+        self.executor.finishRequestBodyStream(trailers: trailers, request: self, promise: promise)
+    }
+
+    func demandResponseBodyStream(_: HTTPExecutableRequest) {
+        self.executor.demandResponseBodyStream(self)
+    }
+
+    func cancelRequest(_: HTTPExecutableRequest) {
+        self.executor.cancelRequest(self)
+    }
 }

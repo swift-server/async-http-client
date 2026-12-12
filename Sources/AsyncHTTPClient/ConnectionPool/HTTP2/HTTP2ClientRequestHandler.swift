@@ -424,6 +424,7 @@ final class HTTP2ClientRequestHandler: ChannelDuplexHandler {
     ) {
         guard self.request === request, let context = self.channelContext else {
             // See code comment in `writeRequestBodyPart0`
+            promise?.fail(HTTPClientError.requestStreamCancelled)
             return
         }
 
