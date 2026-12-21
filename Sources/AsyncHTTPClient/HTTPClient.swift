@@ -35,11 +35,7 @@ import Foundation
 #endif
 
 extension Logger {
-    private func requestInfo(_ request: HTTPClient.Request) -> Logger.Metadata.Value {
-        "\(request.method) \(request.url)"
-    }
-
-    func attachingRequestInformation(_ request: HTTPClient.Request, requestID: Int) -> Logger {
+    func attachingRequestInformation(requestID: Int) -> Logger {
         var modified = self
         modified[metadataKey: "ahc-prev-request"] = nil
         modified[metadataKey: "ahc-request-id"] = "\(requestID)"
@@ -726,7 +722,6 @@ public final class HTTPClient: Sendable {
         redirectState: RedirectState?
     ) -> Task<Delegate.Response> {
         let logger = (originalLogger ?? HTTPClient.loggingDisabled).attachingRequestInformation(
-            request,
             requestID: globalRequestID.wrappingIncrementThenLoad(ordering: .relaxed)
         )
 

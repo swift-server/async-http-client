@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+import InMemoryLogging
 import Logging
 import NIOCore
 import NIOFoundationCompat
@@ -1263,6 +1264,48 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
         var body = try await response.body.collect(upTo: 1024)
         let requestInfo = try body.readJSONDecodable(RequestInfo.self, length: body.readableBytes)
         XCTAssertEqual(requestInfo?.data, localAddress)
+    }
+
+    func testLoggingAttachesRequestInformation() async throws {
+        let bin = HTTPBin(.http2(compress: false))
+        defer { XCTAssertNoThrow(try bin.shutdown()) }
+        let client = makeDefaultHTTPClient()
+        defer { XCTAssertNoThrow(try client.syncShutdown()) }
+
+        var (logStore, logger) = InMemoryLogHandler.makeLogger(logLevel: .trace)
+        logger[metadataKey: "custom-request-id"] = "abcd"
+
+        var request = HTTPClientRequest(url: "https://localhost:\(bin.port)/redirect/target")
+        request.headers.replaceOrAdd(name: "X-Target-Redirect-URL", value: "/get")
+
+        let response = try await client.execute(request, deadline: .now() + .seconds(10), logger: logger)
+        XCTAssertEqual(response.status, .ok)
+        _ = try await response.body.collect(upTo: 1024 * 1024)
+
+        let logs = logStore.entries
+        XCTAssertGreaterThan(logs.count, 0)
+        XCTAssertTrue(
+            logs.contains {
+                $0.message == "Request was queued (waiting for a connection to become available)"
+                    && $0.level == .debug
+            }
+        )
+        for entry in logs {
+            XCTAssertEqual(entry.metadata["custom-request-id"], "abcd")
+            XCTAssertNotNil(Int(entry.metadata["ahc-request-id"]?.description ?? "n/a"))
+        }
+
+        // The redirect is a second request, so it gets its own request ID,
+        // matching the legacy `HTTPClient.Request` path.
+        guard let firstRequestID = logs.first?.metadata["ahc-request-id"],
+            let lastRequestID = logs.last?.metadata["ahc-request-id"]
+        else {
+            return XCTFail("could not get request IDs")
+        }
+        XCTAssertNotEqual(firstRequestID, lastRequestID)
+        let secondRequestLogs = logs.drop(while: { $0.metadata["ahc-request-id"] == firstRequestID })
+        XCTAssertGreaterThan(secondRequestLogs.count, 0)
+        XCTAssertTrue(secondRequestLogs.allSatisfy { $0.metadata["ahc-request-id"] == lastRequestID })
     }
 }
 
