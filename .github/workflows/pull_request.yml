@@ -17,14 +17,16 @@ jobs:
         name: Unit tests
         uses: apple/swift-nio/.github/workflows/unit_tests.yml@main
         with:
-            linux_6_1_arguments_override: "--explicit-target-dependency-import-check error -Xswiftc -warnings-as-errors"
             linux_6_2_arguments_override: "--explicit-target-dependency-import-check error -Xswiftc -warnings-as-errors"
             linux_nightly_next_arguments_override: "--explicit-target-dependency-import-check error"
             linux_nightly_main_arguments_override: "--explicit-target-dependency-import-check error"
+            linux_6_1_enabled: false
 
     cxx-interop:
         name: Cxx interop
         uses: apple/swift-nio/.github/workflows/cxx_interop.yml@main
+        with:
+            linux_6_1_enabled: false
 
     static-sdk:
         name: Static SDK
@@ -34,6 +36,8 @@ jobs:
     release-builds:
         name: Release builds
         uses: apple/swift-nio/.github/workflows/release_builds.yml@main
+        with:
+            linux_6_1_enabled: false
 
     construct-linkage-test-matrix:
         name: Construct linkage matrix
@@ -50,9 +54,6 @@ jobs:
               env:
                   MATRIX_LINUX_SETUP_COMMAND: apt-get update -y && apt-get install -yq jq && git config --global --add safe.directory /async-http-client
                   MATRIX_LINUX_COMMAND: ./scripts/run-linkage-test.sh
-                  MATRIX_LINUX_5_10_ENABLED: false
-                  MATRIX_LINUX_6_0_ENABLED: false
-                  MATRIX_LINUX_6_1_ENABLED: false
                   MATRIX_LINUX_NIGHTLY_NEXT_ENABLED: false
                   MATRIX_LINUX_NIGHTLY_MAIN_ENABLED: false
 
