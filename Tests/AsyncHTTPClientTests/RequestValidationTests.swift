@@ -82,12 +82,28 @@ class RequestValidationTests: XCTestCase {
         }
     }
 
+    func testEmptyHeaderFieldNameIsRejected() {
+        // RFC 9110 defines `field-name = token` and `token = 1*tchar`, so the empty
+        // name is not a valid field name.
+        var headers = HTTPHeaders([
+            ("X-Test", "Haha"),
+            ("", "Haha"),
+            ("User Agent", "Haha"),
+        ])
+
+        XCTAssertThrowsError(try headers.validateAndSetTransportFraming(method: .GET, bodyLength: .known(0))) {
+            error in
+            XCTAssertEqual(error as? HTTPClientError, HTTPClientError.invalidHeaderFieldNames(["", "User Agent"]))
+        }
+    }
+
     func testValidHeaderFieldNames() {
         var headers = HTTPHeaders([
             ("abcdefghijklmnopqrstuvwxyz", "Haha"),
             ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "Haha"),
             ("0123456789", "Haha"),
             ("!#$%&'*+-.^_`|~", "Haha"),
+            ("a", "Haha"),
         ])
 
         XCTAssertNoThrow(try headers.validateAndSetTransportFraming(method: .GET, bodyLength: .known(0)))
