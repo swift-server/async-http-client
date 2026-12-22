@@ -423,6 +423,12 @@ final class HTTP1ClientChannelHandler: ChannelDuplexHandler {
     }
 
     private func cancelRequestBodyStream(_ request: any HTTPExecutableRequest, context: ChannelHandlerContext) {
+        if let writeTimeoutAction = self.idleWriteTimeoutStateMachine?.requestBodyStreamCancelled() {
+            self.runTimeoutAction(writeTimeoutAction, context: context)
+        }
+        if let readTimeoutAction = self.idleReadTimeoutStateMachine?.requestBodyStreamCancelled() {
+            self.runTimeoutAction(readTimeoutAction, context: context)
+        }
         request.requestBodyStreamCancelled()
     }
 
@@ -646,6 +652,10 @@ struct IdleReadStateMachine {
         }
     }
 
+    mutating func requestBodyStreamCancelled() -> Action {
+        self.requestEndSent()
+    }
+
     mutating func channelRead(_ part: HTTPClientResponsePart) -> Action {
         switch self.state {
         case .waitingForRequestEnd:
@@ -684,6 +694,7 @@ struct IdleWriteStateMachine {
         case waitingForRequestEnd
         case waitingForWritabilityEnabled
         case requestEndSent
+        case requestBodyCancelled
     }
 
     private var state: State
@@ -703,7 +714,17 @@ struct IdleWriteStateMachine {
         case .waitingForRequestEnd, .waitingForWritabilityEnabled:
             self.state = .requestEndSent
             return .clearIdleWriteTimeoutTimer
-        case .requestEndSent:
+        case .requestEndSent, .requestBodyCancelled:
+            return .none
+        }
+    }
+
+    mutating func requestBodyStreamCancelled() -> Action {
+        switch self.state {
+        case .waitingForRequestEnd, .waitingForWritabilityEnabled:
+            self.state = .requestBodyCancelled
+            return .clearIdleWriteTimeoutTimer
+        case .requestEndSent, .requestBodyCancelled:
             return .none
         }
     }
@@ -716,6 +737,8 @@ struct IdleWriteStateMachine {
             return .none
         case .requestEndSent:
             preconditionFailure("If the request end has been sent, we can't write more data.")
+        case .requestBodyCancelled:
+            return .none
         }
     }
 
@@ -727,7 +750,7 @@ struct IdleWriteStateMachine {
         case .waitingForWritabilityEnabled:
             self.state = .requestEndSent
             return .none
-        case .requestEndSent:
+        case .requestEndSent, .requestBodyCancelled:
             return .none
         }
     }
@@ -740,7 +763,7 @@ struct IdleWriteStateMachine {
             case .waitingForWritabilityEnabled:
                 self.state = .waitingForRequestEnd
                 return .startIdleWriteTimeoutTimer(self.timeAmount)
-            case .requestEndSent:
+            case .requestEndSent, .requestBodyCancelled:
                 return .none
             }
         } else {
@@ -752,7 +775,7 @@ struct IdleWriteStateMachine {
                 preconditionFailure(
                     "If the channel was writable before, then we should have been waiting for more data."
                 )
-            case .requestEndSent:
+            case .requestEndSent, .requestBodyCancelled:
                 return .none
             }
         }

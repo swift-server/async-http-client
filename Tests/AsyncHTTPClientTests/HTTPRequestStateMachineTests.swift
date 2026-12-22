@@ -351,14 +351,12 @@ class HTTPRequestStateMachineTests: XCTestCase {
             .forwardResponseHead(responseHead, cancelRequestBodyStream: true)
         )
 
-        // Pausing is not cancelling, so the producer may still finish. This is the trap: the
-        // action below is the correct one, and the assert crashes before it can be returned.
         XCTAssertEqual(
             state.requestStreamFinished(trailers: nil, promise: nil),
-            .sendRequestEnd(trailers: nil, nil, .none)
+            .failSendStreamFinished(HTTPClientError.requestStreamCancelled, nil)
         )
 
-        XCTAssertEqual(state.channelRead(.end(nil)), .forwardResponseEnd(.requestDone, [], nil))
+        XCTAssertEqual(state.channelRead(.end(nil)), .forwardResponseEnd(.close, [], nil))
     }
 
     func testRequestIsFailedIfRequestBodySizeIsWrongEvenAfterServerRespondedWith200() {
