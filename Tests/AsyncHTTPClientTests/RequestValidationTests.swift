@@ -86,12 +86,14 @@ class RequestValidationTests: XCTestCase {
         // RFC 9110 defines `field-name = token` and `token = 1*tchar`, so the empty
         // name is not a valid field name.
         var headers = HTTPHeaders([
-            ("", "Haha")
+            ("X-Test", "Haha"),
+            ("", "Haha"),
+            ("User Agent", "Haha"),
         ])
 
         XCTAssertThrowsError(try headers.validateAndSetTransportFraming(method: .GET, bodyLength: .known(0))) {
             error in
-            XCTAssertEqual(error as? HTTPClientError, HTTPClientError.invalidHeaderFieldNames([""]))
+            XCTAssertEqual(error as? HTTPClientError, HTTPClientError.invalidHeaderFieldNames(["", "User Agent"]))
         }
     }
 
@@ -101,6 +103,7 @@ class RequestValidationTests: XCTestCase {
             ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "Haha"),
             ("0123456789", "Haha"),
             ("!#$%&'*+-.^_`|~", "Haha"),
+            ("a", "Haha"),
         ])
 
         XCTAssertNoThrow(try headers.validateAndSetTransportFraming(method: .GET, bodyLength: .known(0)))
