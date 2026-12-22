@@ -73,10 +73,16 @@ final class HTTPConnectionPool:
 
         self.idleConnectionTimeout = clientConfiguration.connectionPool.idleTimeout
 
+        // A fixed local port can only be bound by one connection at a time, so further requests
+        // have to wait for the existing connection instead of dialing a second one.
+        let maximumConcurrentHTTP1Connections =
+            key.localPort != 0
+            ? 1
+            : clientConfiguration.connectionPool.concurrentHTTP1ConnectionsPerHostSoftLimit
+
         self._state = StateMachine(
             idGenerator: idGenerator,
-            maximumConcurrentHTTP1Connections: clientConfiguration.connectionPool
-                .concurrentHTTP1ConnectionsPerHostSoftLimit,
+            maximumConcurrentHTTP1Connections: maximumConcurrentHTTP1Connections,
             retryConnectionEstablishment: clientConfiguration.connectionPool.retryConnectionEstablishment,
             preferHTTP1: clientConfiguration.httpVersion == .http1Only,
             maximumConnectionUses: clientConfiguration.maximumUsesPerConnection,

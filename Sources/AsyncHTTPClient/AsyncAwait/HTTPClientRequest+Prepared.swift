@@ -85,7 +85,8 @@ extension HTTPClientRequest.Prepared {
                 url: deconstructedURL,
                 tlsConfiguration: request.tlsConfiguration,
                 dnsOverride: dnsOverride,
-                localAddress: request.localAddress ?? localAddress
+                localAddress: request.localAddress ?? localAddress,
+                localPort: request.localPort ?? 0
             ),
             requestFramingMetadata: metadata,
             head: .init(
@@ -163,6 +164,7 @@ extension HTTPClientRequest {
         newRequest.body = body
         newRequest.localAddress = self.localAddress
         newRequest.tlsConfiguration = self.tlsConfiguration
+        newRequest.localPort = self.localPort
         return newRequest
     }
 }
