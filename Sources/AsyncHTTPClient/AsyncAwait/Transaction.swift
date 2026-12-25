@@ -179,6 +179,7 @@ extension Transaction: HTTPSchedulableRequest {
     var requiredEventLoop: EventLoop? { nil }
 
     func requestWasQueued(_ scheduler: HTTPRequestScheduler) {
+        self.logger.debug("Request was queued (waiting for a connection to become available)")
         self.state.withLockedValue { state in
             state.requestWasQueued(scheduler)
         }

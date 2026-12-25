@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+import Atomics
 import Logging
 import NIOCore
 import NIOHTTP1
@@ -96,6 +97,11 @@ extension HTTPClient {
 
         // this loop is there to follow potential redirects
         while true {
+            // Each leg, including redirects, is a new request with its own ID,
+            // matching the legacy `HTTPClient.Request` path.
+            let logger = logger.attachingRequestInformation(
+                requestID: globalRequestID.wrappingIncrementThenLoad(ordering: .relaxed)
+            )
             let preparedRequest =
                 try HTTPClientRequest.Prepared(
                     currentRequest,
@@ -170,6 +176,13 @@ extension HTTPClient {
         return try await withTaskCancellationHandler(
             operation: { () async throws -> HTTPClientResponse in
                 let eventLoop = self.eventLoopGroup.any()
+                logger.trace(
+                    "selected EventLoop for task given the preference",
+                    metadata: [
+                        "ahc-eventloop": "\(eventLoop)",
+                        "ahc-el-preference": "indifferent",
+                    ]
+                )
                 let deadlineTask = eventLoop.scheduleTask(deadline: deadline) {
                     cancelHandler.cancel(reason: .deadlineExceeded)
                 }
