@@ -259,8 +259,18 @@ final class HTTP2ClientRequestHandler: ChannelDuplexHandler {
         case .forwardResponseEnd(let finalAction, let finalParts, let trailers):
             // We can force unwrap the request here, as we have just validated in the state machine,
             // that the request object is still present.
-            self.request!.receiveResponseEnd(finalParts, trailers: trailers)
-            self.request = nil
+            let request = self.request!
+            request.receiveResponseEnd(finalParts, trailers: trailers)
+            switch finalAction {
+            case .none:
+                // If we receive a successful response end before the request body stream has
+                // finished, the state machine keeps the request streaming. It may still return
+                // `.pauseRequestBodyStream` / `.resumeRequestBodyStream` on writability changes and
+                // expect further request body parts, so we must keep the request around.
+                break
+            case .close, .requestDone:
+                self.request = nil
+            }
             self.runTimeoutAction(.clearIdleReadTimeoutTimer, context: context)
             self.runTimeoutAction(.clearIdleWriteTimeoutTimer, context: context)
             self.runSuccessfulFinalAction(finalAction, context: context)
