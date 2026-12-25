@@ -16,6 +16,7 @@ import NIOCore
 import NIOEmbedded
 import NIOHTTP1
 import NIOPosix
+import NIOSSL
 import XCTest
 
 @testable import AsyncHTTPClient
@@ -278,6 +279,89 @@ class HTTPConnectionPool_HTTP2StateMachineTests: XCTestCase {
         }
         XCTAssertEqualTypeAndValue(requestError, SomeError())
         XCTAssertEqualTypeAndValue(requestsToFail, [request])
+    }
+
+    func testCertificateVerificationFailureFailsAllQueuedRequests() {
+        let elg = EmbeddedEventLoopGroup(loops: 1)
+        defer { XCTAssertNoThrow(try elg.syncShutdownGracefully()) }
+
+        var state = HTTPConnectionPool.HTTP2StateMachine(
+            idGenerator: .init(),
+            retryConnectionEstablishment: true,
+            lifecycleState: .running,
+            maximumConnectionUses: nil
+        )
+
+        let request1 = HTTPConnectionPool.Request(MockHTTPScheduableRequest(eventLoop: elg.next()))
+        guard case .createConnection(let connectionID1, _) = state.executeRequest(request1).connection else {
+            return XCTFail("Expected a new connection attempt")
+        }
+        let request2 = HTTPConnectionPool.Request(MockHTTPScheduableRequest(eventLoop: elg.next()))
+        XCTAssertEqual(state.executeRequest(request2).connection, .none)
+
+        // 1. A transient error is retried
+        let transientFailure = state.failedToCreateNewConnection(
+            NIOSSLError.handshakeFailed(.sslError([.eofDuringHandshake])),
+            connectionID: connectionID1
+        )
+        XCTAssertEqual(transientFailure.request, .none)
+        guard case .scheduleBackoffTimer(connectionID1, _, _) = transientFailure.connection else {
+            return XCTFail("Unexpected connection action: \(transientFailure.connection)")
+        }
+        let retry = state.connectionCreationBackoffDone(connectionID1)
+        guard case .createConnection(let connectionID2, _) = retry.connection else {
+            return XCTFail("Unexpected connection action: \(retry.connection)")
+        }
+
+        // 2. A rejected certificate fails all requests
+        let permanentFailure = state.failedToCreateNewConnection(
+            NIOSSLExtraError.failedToValidateHostname,
+            connectionID: connectionID2
+        )
+        XCTAssertEqual(permanentFailure.connection, .none)
+        guard case .failRequestsAndCancelTimeouts(let failedRequests, let error) = permanentFailure.request else {
+            return XCTFail("Unexpected request action: \(permanentFailure.request)")
+        }
+        XCTAssertEqualTypeAndValue(error, NIOSSLExtraError.failedToValidateHostname)
+        XCTAssertEqual(Set(failedRequests.map(\.id)), [request1.id, request2.id])
+    }
+
+    func testCertificateVerificationFailureIsRetriedWhileAnotherConnectionIsActive() {
+        let elg = EmbeddedEventLoopGroup(loops: 2)
+        defer { XCTAssertNoThrow(try elg.syncShutdownGracefully()) }
+        let el1 = elg.next()
+        let el2 = elg.next()
+
+        var state = HTTPConnectionPool.HTTP2StateMachine(
+            idGenerator: .init(),
+            retryConnectionEstablishment: true,
+            lifecycleState: .running,
+            maximumConnectionUses: nil
+        )
+
+        let request1 = HTTPConnectionPool.Request(MockHTTPScheduableRequest(eventLoop: el1))
+        guard case .createConnection(let connectionID1, _) = state.executeRequest(request1).connection else {
+            return XCTFail("Expected a new connection attempt")
+        }
+        _ = state.newHTTP2ConnectionEstablished(
+            .__testOnly_connection(id: connectionID1, eventLoop: el1),
+            maxConcurrentStreams: 100
+        )
+
+        let request2 = HTTPConnectionPool.Request(
+            MockHTTPScheduableRequest(eventLoop: el2, requiresEventLoopForChannel: true)
+        )
+        guard case .createConnection(let connectionID2, _) = state.executeRequest(request2).connection else {
+            return XCTFail("Expected a new connection attempt")
+        }
+        let failure = state.failedToCreateNewConnection(
+            NIOSSLExtraError.failedToValidateHostname,
+            connectionID: connectionID2
+        )
+        XCTAssertEqual(failure.request, .none)
+        guard case .scheduleBackoffTimer(connectionID2, _, _) = failure.connection else {
+            return XCTFail("Unexpected connection action: \(failure.connection)")
+        }
     }
 
     func testCancelRequestWorks() {

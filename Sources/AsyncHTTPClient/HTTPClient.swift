@@ -1411,6 +1411,8 @@ extension HTTPClient.Configuration {
 
         /// If true, ``HTTPClient`` will try to create new connections on connection failure with an exponential backoff.
         /// Requests will only fail after the ``HTTPClient/Configuration/Timeout-swift.struct/connect`` timeout exceeded.
+        /// If the certificate of the server is rejected and no other connection to the server is active, requests fail
+        /// immediately, because a retry would fail as well. This does not apply if Network.framework performs the TLS handshake.
         /// If false, all requests that have no assigned connection will fail immediately after a connection could not be established.
         /// Defaults to `true`.
         /// - warning: We highly recommend leaving this on.
