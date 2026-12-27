@@ -282,6 +282,14 @@ extension Transaction {
             }
         }
 
+        // Not fixed yet: a cancelled body stream is only paused, so a write that waits for demand is
+        // never resumed. Unlike a pause, a cancel also arrives for a stream that is already paused or
+        // hasn't started, where `pauseRequestBodyStream()` traps, so only a producing stream is paused.
+        mutating func requestBodyStreamCancelled() {
+            guard case .executing(_, .producing, _) = self.state else { return }
+            self.pauseRequestBodyStream()
+        }
+
         enum NextWriteAction {
             case writeAndContinue(HTTPRequestExecutor)
             case writeAndWait(HTTPRequestExecutor)
