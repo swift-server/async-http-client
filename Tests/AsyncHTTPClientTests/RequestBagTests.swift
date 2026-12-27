@@ -1047,6 +1047,60 @@ final class RequestBagTests: XCTestCase {
         )
         XCTAssertNil(requestBag.poolKey.localAddress)
     }
+
+    func testWriteWaitingForDemandFailsWhenTheUploadIsRejected() throws {
+        let embeddedEventLoop = EmbeddedEventLoop()
+        defer { XCTAssertNoThrow(try embeddedEventLoop.syncShutdownGracefully()) }
+        let afterFirstPart = embeddedEventLoop.makePromise(of: Void.self)
+        let waitingWriteError = NIOLockedValueBox<(any Error)?>(nil)
+        let laterWriteError = NIOLockedValueBox<(any Error)?>(nil)
+        let request = try HTTPClient.Request(
+            url: "https://localhost/",
+            method: .POST,
+            body: .stream { writer in
+                writer.write(.byteBuffer(ByteBuffer(bytes: 0...3))).flatMap {
+                    afterFirstPart.futureResult
+                }.flatMap {
+                    writer.write(.byteBuffer(ByteBuffer(bytes: 4...7)))
+                }.flatMapError { error in
+                    waitingWriteError.withLockedValue { $0 = error }
+                    return writer.write(.byteBuffer(ByteBuffer(bytes: 8...11))).flatMapErrorThrowing { error in
+                        laterWriteError.withLockedValue { $0 = error }
+                        throw error
+                    }
+                }
+            }
+        )
+        let bag = try RequestBag(
+            request: request,
+            eventLoopPreference: .delegate(on: embeddedEventLoop),
+            task: .init(eventLoop: embeddedEventLoop, logger: Logger(label: "test")),
+            redirectHandler: nil,
+            connectionDeadline: .now() + .seconds(30),
+            requestOptions: .forTests(),
+            delegate: ResponseAccumulator(request: request)
+        )
+        let response = NIOLockedValueBox<Result<HTTPClient.Response, any Error>?>(nil)
+        bag.task.futureResult.whenComplete { result in response.withLockedValue { $0 = result } }
+        let executor = MockRequestExecutor(eventLoop: embeddedEventLoop)
+
+        executor.runRequest(bag)
+        bag.resumeRequestBodyStream()
+        XCTAssertNoThrow(try executor.receiveRequestBody { XCTAssertEqual($0, ByteBuffer(bytes: 0...3)) })
+        bag.pauseRequestBodyStream()
+        afterFirstPart.succeed()
+        XCTAssertNoThrow(try executor.receiveRequestBody { XCTAssertEqual($0, ByteBuffer(bytes: 4...7)) })
+        bag.receiveResponseHead(.init(version: .http1_1, status: .payloadTooLarge))
+        bag.requestBodyStreamCancelled()
+        bag.receiveResponseBodyParts([ByteBuffer(string: "too large")])
+        bag.receiveResponseEnd([], trailers: nil)
+
+        XCTAssertEqual(waitingWriteError.withLockedValue { $0 } as? HTTPClientError, .requestStreamCancelled)
+        XCTAssertEqual(laterWriteError.withLockedValue { $0 } as? HTTPClientError, .requestStreamCancelled)
+        let value = try XCTUnwrap(response.withLockedValue { $0 }).get()
+        XCTAssertEqual(value.status, .payloadTooLarge)
+        XCTAssertEqual(value.body, ByteBuffer(string: "too large"))
+    }
 }
 
 extension HTTPClient.Task {
