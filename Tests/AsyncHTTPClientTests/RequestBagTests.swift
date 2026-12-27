@@ -1178,7 +1178,8 @@ extension RequestOptions {
             idleReadTimeout: idleReadTimeout,
             idleWriteTimeout: idleWriteTimeout,
             dnsOverride: dnsOverride,
-            localAddress: localAddress
+            localAddress: localAddress,
+            decompression: .disabled
         )
     }
 }

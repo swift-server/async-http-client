@@ -24,17 +24,21 @@ struct RequestOptions {
     /// The local IP address to bind outgoing connections to. This is typically used on multi-NIC
     /// systems where we want to control where traffic goes.
     var localAddress: String?
+    /// Whether the connection decompresses response bodies, which decides the length they report.
+    var decompression: HTTPClient.Decompression
 
     init(
         idleReadTimeout: TimeAmount?,
         idleWriteTimeout: TimeAmount?,
         dnsOverride: [String: String],
-        localAddress: String? = nil
+        localAddress: String? = nil,
+        decompression: HTTPClient.Decompression
     ) {
         self.idleReadTimeout = idleReadTimeout
         self.idleWriteTimeout = idleWriteTimeout
         self.dnsOverride = dnsOverride
         self.localAddress = localAddress
+        self.decompression = decompression
     }
 }
 
@@ -44,7 +48,8 @@ extension RequestOptions {
             idleReadTimeout: configuration.timeout.read,
             idleWriteTimeout: configuration.timeout.write,
             dnsOverride: configuration.dnsOverride,
-            localAddress: configuration.localAddress
+            localAddress: configuration.localAddress,
+            decompression: configuration.decompression
         )
     }
 }

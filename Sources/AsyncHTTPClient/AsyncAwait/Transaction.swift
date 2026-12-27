@@ -287,7 +287,8 @@ extension Transaction: HTTPExecutableRequest {
                 headers: head.headers,
                 transaction: self,
                 body: body,
-                history: []
+                history: [],
+                decompression: self.requestOptions.decompression
             )
             continuation.resume(returning: response)
         }

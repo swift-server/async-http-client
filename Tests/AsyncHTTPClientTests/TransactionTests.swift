@@ -18,6 +18,7 @@ import NIOCore
 import NIOEmbedded
 import NIOFoundationCompat
 import NIOHTTP1
+import NIOHTTPCompression
 import NIOPosix
 import XCTest
 
@@ -579,6 +580,28 @@ final class TransactionTests: XCTestCase {
             let final = try await iterator.next()
             XCTAssertNil(final)
             XCTAssertEqual(delegate.hitStreamClosed, 1)
+        }
+    }
+
+    func testResponseLengthIsUnknownWhenTheClientDecompressesTheBody() {
+        XCTAsyncTest {
+            let loop = NIOAsyncTestingEventLoop()
+            defer { XCTAssertNoThrow(try loop.syncShutdownGracefully()) }
+
+            let (transaction, responseTask) = await Transaction.makeWithResultTask(
+                request: try PreparedRequest(HTTPClientRequest(url: "https://localhost/")),
+                requestOptions: .fromClientConfiguration(
+                    HTTPClient.Configuration(decompression: .enabled(limit: .none))
+                ),
+                preferredEventLoop: loop
+            )
+            transaction.willExecuteRequest(MockRequestExecutor(eventLoop: loop))
+            transaction.requestHeadSent()
+            let headers: HTTPHeaders = ["content-encoding": "br", "content-length": "300"]
+            transaction.receiveResponseHead(HTTPResponseHead(version: .http1_1, status: .ok, headers: headers))
+            let response = try await responseTask.value
+            transaction.receiveResponseEnd([], trailers: nil)
+            XCTAssertEqual(response.body.length, .unknown)
         }
     }
 }
