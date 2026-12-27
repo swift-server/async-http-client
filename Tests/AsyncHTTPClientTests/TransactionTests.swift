@@ -581,6 +581,60 @@ final class TransactionTests: XCTestCase {
             XCTAssertEqual(delegate.hitStreamClosed, 1)
         }
     }
+
+    func testWriteWaitingForDemandFailsWhenTheUploadIsRejected() {
+        XCTAsyncTest {
+            let loop = NIOAsyncTestingEventLoop()
+            defer { XCTAssertNoThrow(try loop.syncShutdownGracefully()) }
+            let streamWriter = AsyncSequenceWriter<ByteBuffer>()
+            defer { streamWriter.end() }
+            let (transaction, responseTask) = try await Transaction.makeUpload(streamWriter, on: loop)
+            let executor = MockRequestExecutor(eventLoop: loop)
+            executor.runRequest(transaction)
+            await loop.run()
+            transaction.resumeRequestBodyStream()
+            await streamWriter.demand()
+            transaction.pauseRequestBodyStream()
+
+            async let waitingWrite: Void = transaction.writeRequestBodyPart(ByteBuffer(bytes: 0...3))
+            XCTAssertNoThrow(try executor.receiveRequestBody { XCTAssertEqual($0, ByteBuffer(bytes: 0...3)) })
+            transaction.receiveResponseHead(.init(version: .http1_1, status: .payloadTooLarge))
+            transaction.requestBodyStreamCancelled()
+
+            var waitingWriteError: (any Error)?
+            do { try await waitingWrite } catch { waitingWriteError = error }
+            XCTAssertEqual(waitingWriteError as? HTTPClientError, .requestStreamCancelled)
+            transaction.cancel()
+            _ = await responseTask.result
+        }
+    }
+
+    func testBodyFailingAfterARejectionStillReturnsTheResponse() {
+        XCTAsyncTest {
+            let loop = NIOAsyncTestingEventLoop()
+            defer { XCTAssertNoThrow(try loop.syncShutdownGracefully()) }
+            let streamWriter = AsyncSequenceWriter<ByteBuffer>()
+            let (transaction, responseTask) = try await Transaction.makeUpload(streamWriter, on: loop)
+            let executor = MockRequestExecutor(eventLoop: loop)
+            executor.runRequest(transaction)
+            await loop.run()
+            transaction.resumeRequestBodyStream()
+            await streamWriter.demand()
+
+            transaction.receiveResponseHead(.init(version: .http1_1, status: .payloadTooLarge))
+            transaction.requestBodyStreamCancelled()
+            let response = try await responseTask.value
+            streamWriter.fail(RejectedBodyError())
+
+            await XCTAssertThrowsError(try await transaction.writeRequestBodyPart(ByteBuffer(bytes: 4...7))) {
+                XCTAssertEqual($0 as? HTTPClientError, .requestStreamCancelled)
+            }
+            transaction.receiveResponseBodyParts([ByteBuffer(string: "too large")])
+            transaction.receiveResponseEnd([], trailers: nil)
+            let body = try await response.body.collect(upTo: 1024)
+            XCTAssertEqual(body, ByteBuffer(string: "too large"))
+        }
+    }
 }
 
 // This needs a small explanation. If an iterator is a struct, it can't be used across multiple
@@ -684,5 +738,20 @@ extension Transaction {
         }
 
         return (await transactionPromise.value, task)
+    }
+}
+
+private struct RejectedBodyError: Error {}
+
+@available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *)
+extension Transaction {
+    fileprivate static func makeUpload(
+        _ body: AsyncSequenceWriter<ByteBuffer>,
+        on loop: EventLoop
+    ) async throws -> (Transaction, _Concurrency.Task<HTTPClientResponse, Error>) {
+        var request = HTTPClientRequest(url: "https://localhost/")
+        request.method = .POST
+        request.body = .stream(body, length: .unknown)
+        return await Transaction.makeWithResultTask(request: try PreparedRequest(request), preferredEventLoop: loop)
     }
 }
