@@ -286,9 +286,13 @@ final class HTTP2ClientRequestHandler: ChannelDuplexHandler {
         context: ChannelHandlerContext
     ) {
         switch action {
-        case .close, .none, .requestDone:
+        case .close:
+            // After a response with a status of 300 or more cancelled the upload, we never send
+            // END_STREAM, so only closing the stream channel releases the stream.
+            context.close(promise: nil)
+        case .none, .requestDone:
             // The actions returned here come from an `HTTPRequestStateMachine` that assumes http/1.1
-            // semantics. For this reason we can ignore the close here, since an h2 stream is closed
+            // semantics. For this reason we can ignore them here, since an h2 stream is closed
             // after every request anyway.
             break
         }
@@ -314,6 +318,12 @@ final class HTTP2ClientRequestHandler: ChannelDuplexHandler {
     }
 
     private func cancelRequestBodyStream(_ request: any HTTPExecutableRequest, context: ChannelHandlerContext) {
+        if let writeTimeoutAction = self.idleWriteTimeoutStateMachine?.requestBodyStreamCancelled() {
+            self.runTimeoutAction(writeTimeoutAction, context: context)
+        }
+        if let readTimeoutAction = self.idleReadTimeoutStateMachine?.requestBodyStreamCancelled() {
+            self.runTimeoutAction(readTimeoutAction, context: context)
+        }
         request.requestBodyStreamCancelled()
     }
 

@@ -372,6 +372,9 @@ struct HTTPRequestStateMachine {
             self.state = .running(.endSent, .waitingForHead)
             return .sendRequestEnd(trailers: trailers, promise, .none)
 
+        case .running(.streaming, .receivingBody(let head, _)) where head.status.code >= 300:
+            return .failSendStreamFinished(HTTPClientError.requestStreamCancelled, promise)
+
         case .running(
             .streaming(let expectedBodyLength, let sentBodyBytes, _),
             .receivingBody(let head, let streamState)
@@ -726,6 +729,11 @@ struct HTTPRequestStateMachine {
 
     mutating func idleReadTimeoutTriggered() -> Action {
         switch self.state {
+        case .running(.streaming, .receivingBody(let head, _)) where head.status.code >= 300:
+            let error = HTTPClientError.readTimeout
+            self.state = .failed(error)
+            return .failRequest(error, .close(nil))
+
         case .initialized,
             .waitForChannelToBecomeWritable,
             .running(.streaming, _):
