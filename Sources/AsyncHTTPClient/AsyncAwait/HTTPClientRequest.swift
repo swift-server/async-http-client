@@ -60,6 +60,16 @@ public struct HTTPClientRequest: Sendable {
     /// Defaults to `nil` (use client configuration default).
     public var localAddress: String?
 
+    /// The local TCP source port to bind this request's connection to.
+    ///
+    /// A non-zero port requires a local address, set either on this request or in
+    /// ``HTTPClient/Configuration/localAddress``. Only one connection can use a given port at a
+    /// time, so HTTP/1.1 requests with the same port are sent one after another on a single connection.
+    /// This does not hold for requests that require a specific event loop
+    /// (``HTTPClient/EventLoopPreference/delegateAndChannel(on:)``), which may fail with `EADDRINUSE`.
+    /// Defaults to `nil` (OS-assigned port).
+    public var localPort: Int?
+
     public init(url: String) {
         self.url = url
         self.method = .GET
@@ -67,6 +77,7 @@ public struct HTTPClientRequest: Sendable {
         self.body = .none
         self.tlsConfiguration = nil
         self.localAddress = nil
+        self.localPort = nil
     }
 }
 
