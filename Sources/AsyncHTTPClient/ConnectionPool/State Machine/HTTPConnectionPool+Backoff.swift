@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 import NIOCore
+import NIOSSL
 
 #if canImport(Darwin)
 import func Darwin.pow
@@ -64,5 +65,26 @@ extension HTTPConnectionPool {
         let jitter: TimeAmount = .nanoseconds(Int64.random(in: -jitterRange...jitterRange))
         let jitteredBackoff = backoff + jitter
         return jitteredBackoff
+    }
+
+    /// Returns true if NIOSSL rejected the certificate of the remote peer. A new connection attempt would fail for
+    /// the same reason, whereas all other errors might be transient.
+    ///
+    /// Errors reported by Network.framework are not covered.
+    static func isCertificateVerificationError(_ error: Error) -> Bool {
+        switch error {
+        case NIOSSLError.handshakeFailed(.sslError(let errorStack)):
+            // NIOSSL exposes the BoringSSL reason only as part of the description, which looks like this:
+            // "Error: 268435581 error:1000007d:SSL routines:OPENSSL_internal:CERTIFICATE_VERIFY_FAILED at ..."
+            return errorStack.contains { error in
+                error.description
+                    .split(whereSeparator: { $0 == ":" || $0 == " " })
+                    .contains("CERTIFICATE_VERIFY_FAILED")
+            }
+        case let error as NIOSSLExtraError:
+            return error == .failedToValidateHostname
+        default:
+            return false
+        }
     }
 }

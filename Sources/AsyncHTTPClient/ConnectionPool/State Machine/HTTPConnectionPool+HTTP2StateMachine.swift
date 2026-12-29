@@ -426,7 +426,11 @@ extension HTTPConnectionPool {
 
             switch self.lifecycleState {
             case .running:
-                guard self.retryConnectionEstablishment else {
+                // An active connection shows that the host can present a valid certificate. In this case
+                // the queued requests may still succeed.
+                let failRequests =
+                    HTTPConnectionPool.isCertificateVerificationError(error) && !self.connections.hasActiveConnections
+                guard self.retryConnectionEstablishment && !failRequests else {
                     guard let (index, _) = self.connections.failConnection(connectionID) else {
                         preconditionFailure(
                             "A connection attempt failed, that the state machine knows nothing about. Somewhere state was lost."

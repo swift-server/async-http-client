@@ -1762,6 +1762,117 @@ final class HTTPClientTests: XCTestCaseHTTPClientTestsBaseClass {
         }
     }
 
+    func testCertificateVerificationFailureIsNotRetried() throws {
+        let certPath = Bundle.module.path(forResource: "self_signed_cert", ofType: "pem")!
+        let keyPath = Bundle.module.path(forResource: "self_signed_key", ofType: "pem")!
+        let certificates = try NIOSSLCertificate.fromPEMFile(certPath)
+        let sslContext = try NIOSSLContext(
+            configuration: .makeServerConfiguration(
+                certificateChain: certificates.map { .certificate($0) },
+                privateKey: .privateKey(NIOSSLPrivateKey(file: keyPath, format: .pem))
+            )
+        )
+        let serverChannel = try ServerBootstrap(group: self.serverGroup)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: sslContext))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .wait()
+        defer { XCTAssertNoThrow(try serverChannel.close().wait()) }
+
+        let url = "https://127.0.0.1:\(serverChannel.localAddress!.port!)"
+
+        var trustingConfiguration = TLSConfiguration.makeClientConfiguration()
+        trustingConfiguration.trustRoots = .certificates(certificates)
+
+        for httpVersion in [HTTPClient.Configuration.HTTPVersion.http1Only, .automatic] {
+            // The certificate is only valid for `localhost`. If we trust it, the hostname verification fails.
+            for tlsConfiguration in [TLSConfiguration.makeClientConfiguration(), trustingConfiguration] {
+                var config = HTTPClient.Configuration(
+                    tlsConfiguration: tlsConfiguration,
+                    timeout: .init(connect: .seconds(10))
+                )
+                config.httpVersion = httpVersion
+
+                // Network.framework reports other errors, always use NIOSSL.
+                let localClient = HTTPClient(eventLoopGroupProvider: .shared(self.serverGroup), configuration: config)
+                defer { XCTAssertNoThrow(try localClient.syncShutdown()) }
+
+                let start = NIODeadline.now()
+                let results = try EventLoopFuture.whenAllComplete(
+                    (0..<20).map { _ in localClient.get(url: url) },
+                    on: self.serverGroup.next()
+                ).wait()
+                XCTAssertLessThan(NIODeadline.now() - start, .seconds(5))
+
+                for result in results {
+                    XCTAssertThrowsError(try result.get()) { error in
+                        if tlsConfiguration.trustRoots == trustingConfiguration.trustRoots {
+                            XCTAssertEqual(error as? NIOSSLExtraError, .failedToValidateHostname)
+                        } else {
+                            guard case .handshakeFailed(.sslError) = error as? NIOSSLError else {
+                                return XCTFail("unexpected error \(error)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testConnectionClosedDuringTLSHandshakeIsRetried() throws {
+        final class CloseOnReadHandler: ChannelInboundHandler, Sendable {
+            typealias InboundIn = ByteBuffer
+
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                context.close(promise: nil)
+            }
+        }
+
+        final class OKHandler: ChannelInboundHandler, Sendable {
+            typealias InboundIn = HTTPServerRequestPart
+            typealias OutboundOut = HTTPServerResponsePart
+
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                guard case .end = self.unwrapInboundIn(data) else { return }
+                let head = HTTPResponseHead(version: .http1_1, status: .ok, headers: ["content-length": "0"])
+                context.write(self.wrapOutboundOut(.head(head)), promise: nil)
+                context.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil)
+            }
+        }
+
+        let sslContext = try NIOSSLContext(configuration: TestTLS.serverConfiguration)
+        let connectionCount = ManagedAtomic(0)
+        let serverChannel = try ServerBootstrap(group: self.serverGroup)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let sync = channel.pipeline.syncOperations
+                    // the first two connections are closed in the middle of the TLS handshake
+                    guard connectionCount.loadThenWrappingIncrement(ordering: .relaxed) >= 2 else {
+                        return try sync.addHandler(CloseOnReadHandler())
+                    }
+                    try sync.addHandler(NIOSSLServerHandler(context: sslContext))
+                    try sync.configureHTTPServerPipeline()
+                    try sync.addHandler(OKHandler())
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .wait()
+        defer { XCTAssertNoThrow(try serverChannel.close().wait()) }
+
+        let localClient = HTTPClient(
+            eventLoopGroupProvider: .shared(self.serverGroup),
+            configuration: .init(certificateVerification: .none)
+        )
+        defer { XCTAssertNoThrow(try localClient.syncShutdown()) }
+
+        let response = try localClient.get(url: "https://127.0.0.1:\(serverChannel.localAddress!.port!)").wait()
+        XCTAssertEqual(response.status, .ok)
+        XCTAssertEqual(connectionCount.load(ordering: .relaxed), 3)
+    }
+
     func testFailingConnectionIsReleased() {
         let localHTTPBin = HTTPBin(.refuse)
         let localClient = HTTPClient(eventLoopGroupProvider: .shared(self.clientGroup))
