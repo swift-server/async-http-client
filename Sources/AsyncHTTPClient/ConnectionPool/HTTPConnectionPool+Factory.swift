@@ -593,7 +593,8 @@ extension HTTPConnectionPool.ConnectionFactory {
             let bootstrapFuture = tlsConfig.getNWProtocolTLSOptions(
                 on: eventLoop,
                 serverNameIndicatorOverride: key.serverNameIndicatorOverride,
-                localIdentity: self.clientConfiguration.localIdentityNetworkFramework(for: self.key.origin)
+                localIdentity: self.clientConfiguration.localIdentityNetworkFramework(for: self.key.origin),
+                logger: logger
             ).map {
                 options -> NIOClientTCPBootstrapProtocol in
 
