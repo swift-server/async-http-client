@@ -4207,18 +4207,25 @@ final class HTTPClientTests: XCTestCaseHTTPClientTestsBaseClass {
         )
 
         final class CancelAfterRedirect: HTTPClientResponseDelegate, Sendable {
+            let redirectedRequestSent = DispatchSemaphore(value: 0)
             init() {}
             func didFinishRequest(task: AsyncHTTPClient.HTTPClient.Task<Void>) throws {}
+            func didSendRequestHead(task: HTTPClient.Task<Void>, _ head: HTTPRequestHead) {
+                // called once for the first request and once for the request to the redirect target
+                if head.uri == "/wait" {
+                    self.redirectedRequestSent.signal()
+                }
+            }
         }
 
+        let delegate = CancelAfterRedirect()
         let task = defaultClient.execute(
             request: request,
-            delegate: CancelAfterRedirect(),
-            deadline: .now() + .seconds(1)
+            delegate: delegate,
+            deadline: .now() + .seconds(10)
         )
 
-        // there is currently no HTTPClientResponseDelegate method to ensure the redirect occurs before we cancel, so we just sleep for 500ms
-        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(delegate.redirectedRequestSent.wait(timeout: .now() + .seconds(10)), .success)
 
         task.cancel()
 
@@ -4238,18 +4245,25 @@ final class HTTPClientTests: XCTestCaseHTTPClientTestsBaseClass {
         )
 
         final class FailAfterRedirect: HTTPClientResponseDelegate, Sendable {
+            let redirectedRequestSent = DispatchSemaphore(value: 0)
             init() {}
             func didFinishRequest(task: AsyncHTTPClient.HTTPClient.Task<Void>) throws {}
+            func didSendRequestHead(task: HTTPClient.Task<Void>, _ head: HTTPRequestHead) {
+                // called once for the first request and once for the request to the redirect target
+                if head.uri == "/wait" {
+                    self.redirectedRequestSent.signal()
+                }
+            }
         }
 
+        let delegate = FailAfterRedirect()
         let task = defaultClient.execute(
             request: request,
-            delegate: FailAfterRedirect(),
-            deadline: .now() + .seconds(1)
+            delegate: delegate,
+            deadline: .now() + .seconds(10)
         )
 
-        // there is currently no HTTPClientResponseDelegate method to ensure the redirect occurs before we fail, so we just sleep for 500ms
-        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(delegate.redirectedRequestSent.wait(timeout: .now() + .seconds(10)), .success)
 
         struct TestError: Error {}
 
