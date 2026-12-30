@@ -902,6 +902,17 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
                     XCTAssertEqual(error as? HTTPClientError, .invalidHeaderFieldNames([forbiddenFieldName]))
                 }
             }
+
+            // `token = 1*tchar`, so the empty name is rejected too. The loop above always appends
+            // a byte to an allowed name, so it never tries the empty one.
+            request = HTTPClientRequest(url: "https://localhost:\(bin.port)/get")
+            request.headers.add(name: "", value: "present")
+
+            await XCTAssertThrowsError(
+                try await client.execute(request, deadline: .now() + .seconds(10), logger: logger)
+            ) { error in
+                XCTAssertEqual(error as? HTTPClientError, .invalidHeaderFieldNames([""]))
+            }
         }
     }
 
