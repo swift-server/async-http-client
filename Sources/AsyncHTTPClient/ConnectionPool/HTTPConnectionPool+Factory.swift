@@ -597,7 +597,8 @@ extension HTTPConnectionPool.ConnectionFactory {
                 on: eventLoop,
                 serverNameIndicatorOverride: key.serverNameIndicatorOverride,
                 localIdentity: localIdentity?.identity,
-                localIdentityCertificates: localIdentity?.certificates ?? []
+                localIdentityCertificates: localIdentity?.certificates ?? [],
+                logger: logger
             ).map {
                 options -> NIOClientTCPBootstrapProtocol in
 

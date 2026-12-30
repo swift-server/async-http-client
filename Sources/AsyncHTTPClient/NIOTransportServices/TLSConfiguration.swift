@@ -20,6 +20,7 @@ import FoundationEssentials
 import Foundation
 #endif
 import Dispatch
+import Logging
 import Network
 import NIOCore
 import NIOSSL
@@ -80,7 +81,8 @@ extension TLSConfiguration {
         on eventLoop: EventLoop,
         serverNameIndicatorOverride: String?,
         localIdentity: SecIdentity? = nil,
-        localIdentityCertificates: [SecCertificate] = []
+        localIdentityCertificates: [SecCertificate] = [],
+        logger: Logger
     ) -> EventLoopFuture<NWProtocolTLS.Options> {
         let promise = eventLoop.makePromise(of: NWProtocolTLS.Options.self)
         Self.tlsDispatchQueue.async {
@@ -88,7 +90,8 @@ extension TLSConfiguration {
                 let options = try self.getNWProtocolTLSOptions(
                     serverNameIndicatorOverride: serverNameIndicatorOverride,
                     localIdentity: localIdentity,
-                    localIdentityCertificates: localIdentityCertificates
+                    localIdentityCertificates: localIdentityCertificates,
+                    logger: logger
                 )
                 promise.succeed(options)
             } catch {
@@ -109,7 +112,8 @@ extension TLSConfiguration {
     func getNWProtocolTLSOptions(
         serverNameIndicatorOverride: String?,
         localIdentity: SecIdentity? = nil,
-        localIdentityCertificates: [SecCertificate] = []
+        localIdentityCertificates: [SecCertificate] = [],
+        logger: Logger = HTTPClient.loggingDisabled
     ) throws -> NWProtocolTLS.Options {
         let options = NWProtocolTLS.Options()
 
@@ -243,7 +247,10 @@ extension TLSConfiguration {
                         dispatchPrecondition(condition: .onQueue(Self.tlsDispatchQueue))
                         SecTrustEvaluateAsyncWithError(trust, Self.tlsDispatchQueue) { _, result, error in
                             if let error = error {
-                                print("Trust failed: \(error.localizedDescription)")
+                                logger.debug(
+                                    "trust evaluation failed",
+                                    metadata: ["ahc-error": "\(error.localizedDescription)"]
+                                )
                             }
                             sec_protocol_verify_complete(result)
                         }
