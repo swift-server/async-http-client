@@ -51,6 +51,8 @@ final class RequestBag<Delegate: HTTPClientResponseDelegate & Sendable>: Sendabl
         var consumeBodyPartStackDepth: Int
         // if a redirect occurs, we store the task for it so we can propagate cancellation
         var redirectTask: HTTPClient.Task<Delegate.Response>? = nil
+        // set once the bag has cancelled its own exchange, because a redirect response is too large to read
+        var didCancelExchangeToRedirect = false
 
         // - Distributed tracing
         var tracing: HTTPClient.TracingConfiguration
@@ -298,6 +300,7 @@ final class RequestBag<Delegate: HTTPClientResponseDelegate & Sendable>: Sendabl
                 to: newURL,
                 promise: self.task.promise
             )
+            self.loopBoundState.value.didCancelExchangeToRedirect = true
             executor.cancelRequest(self)
 
         case .forwardResponseHead(let head):
@@ -324,6 +327,7 @@ final class RequestBag<Delegate: HTTPClientResponseDelegate & Sendable>: Sendabl
                 to: newURL,
                 promise: self.task.promise
             )
+            self.loopBoundState.value.didCancelExchangeToRedirect = true
             executor.cancelRequest(self)
 
         case .forwardResponsePart(let part):
@@ -426,7 +430,13 @@ final class RequestBag<Delegate: HTTPClientResponseDelegate & Sendable>: Sendabl
 
         self.executeFailAction0(action)
 
-        self.loopBoundState.value.redirectTask?.fail(reason: error)
+        // When the bag has cancelled its own exchange to follow a redirect, the executor answers with
+        // `cancelled`. Only cancelling the task must reach the next request.
+        let isAboutAbandonedExchange =
+            self.loopBoundState.value.didCancelExchangeToRedirect && !self.task.isCancelled
+        if !isAboutAbandonedExchange {
+            self.loopBoundState.value.redirectTask?.fail(reason: error)
+        }
     }
 
     private func executeFailAction0(_ action: RequestBag<Delegate>.StateMachine.FailAction) {
