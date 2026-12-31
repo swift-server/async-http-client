@@ -806,6 +806,90 @@ final class RequestBagTests: XCTestCase {
         XCTAssertTrue(redirectTriggered)
     }
 
+    /// Receives a redirect response with a body too large to be read, so the request bag cancels its
+    /// own exchange to follow it. The size is either announced in the head or only found out while the
+    /// body arrives. Returns the request bag, its task and the task of the redirect.
+    private func redirectWithLargeBody(
+        on embeddedEventLoop: EmbeddedEventLoop,
+        announced: Bool = true
+    ) throws -> (RequestBag<UploadCountingDelegate>, HTTPClient.Task<Void>, HTTPClient.Task<Void>) {
+        let logger = Logger(label: "test")
+        let request = try HTTPClient.Request(url: "https://swift.org")
+        let task = HTTPClient.Task<Void>(eventLoop: embeddedEventLoop, logger: logger)
+        let redirectTask = HTTPClient.Task<Void>(eventLoop: embeddedEventLoop, logger: logger)
+
+        let bag = try RequestBag(
+            request: request,
+            eventLoopPreference: .delegate(on: embeddedEventLoop),
+            task: task,
+            redirectHandler: .init(
+                request: request,
+                redirectState: RedirectState(
+                    .follow(
+                        .init(
+                            max: 5,
+                            allowCycles: false,
+                            retainHTTPMethodAndBodyOn301: false,
+                            retainHTTPMethodAndBodyOn302: false
+                        )
+                    ),
+                    initialURL: request.url.absoluteString
+                )!,
+                execute: { _, _ in redirectTask }
+            ),
+            connectionDeadline: .now() + .seconds(30),
+            requestOptions: .forTests(),
+            delegate: UploadCountingDelegate(eventLoop: embeddedEventLoop)
+        )
+
+        let executor = MockRequestExecutor(eventLoop: embeddedEventLoop)
+        executor.runRequest(bag)
+        var headers: HTTPHeaders = ["location": "https://swift.org/sswg"]
+        if announced {
+            headers.add(name: "content-length", value: "\(4 * 1024)")
+        }
+        bag.receiveResponseHead(HTTPResponseHead(version: .http1_1, status: .found, headers: headers))
+        if !announced {
+            XCTAssertFalse(executor.isCancelled)
+            bag.receiveResponseBodyParts([ByteBuffer(repeating: 1, count: 4 * 1024)])
+        }
+        XCTAssertTrue(executor.isCancelled)
+
+        return (bag, task, redirectTask)
+    }
+
+    func testRedirectIsNotCancelledWhenTheBagCancelsTheExchangeOfALargeRedirectResponse() throws {
+        let embeddedEventLoop = EmbeddedEventLoop()
+        defer { XCTAssertNoThrow(try embeddedEventLoop.syncShutdownGracefully()) }
+        let (bag, _, redirectTask) = try self.redirectWithLargeBody(on: embeddedEventLoop)
+
+        // The executor answers the cancellation by failing the request.
+        bag.fail(HTTPClientError.cancelled)
+
+        XCTAssertFalse(redirectTask.isCancelled)
+    }
+
+    func testRedirectIsNotCancelledWhenTheBagCancelsTheExchangeAfterTooManyBodyBytes() throws {
+        let embeddedEventLoop = EmbeddedEventLoop()
+        defer { XCTAssertNoThrow(try embeddedEventLoop.syncShutdownGracefully()) }
+        let (bag, _, redirectTask) = try self.redirectWithLargeBody(on: embeddedEventLoop, announced: false)
+
+        bag.fail(HTTPClientError.cancelled)
+
+        XCTAssertFalse(redirectTask.isCancelled)
+    }
+
+    func testCancellingTheTaskStillCancelsTheRedirectOfALargeRedirectResponse() throws {
+        let embeddedEventLoop = EmbeddedEventLoop()
+        defer { XCTAssertNoThrow(try embeddedEventLoop.syncShutdownGracefully()) }
+        let (bag, task, redirectTask) = try self.redirectWithLargeBody(on: embeddedEventLoop)
+        bag.fail(HTTPClientError.cancelled)
+
+        task.cancel()
+
+        XCTAssertTrue(redirectTask.isCancelled)
+    }
+
     func testRedirectWith4KBBodyAnnouncedInResponseHead() {
         let embeddedEventLoop = EmbeddedEventLoop()
         defer { XCTAssertNoThrow(try embeddedEventLoop.syncShutdownGracefully()) }

@@ -448,6 +448,40 @@ final class HTTPClientTests: XCTestCaseHTTPClientTestsBaseClass {
         XCTAssertEqual("1234", data.data)
     }
 
+    func testRedirectWithLargeBodyIsFollowedOverDelegateBasedExecute() throws {
+        // A redirect with more than `HTTPClient.maxBodySizeRedirectResponse` (3KB) of body is not
+        // read: the exchange is cancelled. That cancellation must not reach the next request.
+        let bin = HTTPBin(.http1_1()) { _ in HTTPLargeRedirectHandler() }
+        defer { XCTAssertNoThrow(try bin.shutdown()) }
+
+        let localClient = HTTPClient(eventLoopGroupProvider: .shared(self.clientGroup))
+        defer { XCTAssertNoThrow(try localClient.syncShutdown()) }
+
+        let response = try localClient.get(url: "http://localhost:\(bin.port)/redirect").wait()
+
+        XCTAssertEqual(response.status, .ok)
+        XCTAssertEqual(response.history.map(\.request.url.path), ["/redirect", "/target"])
+    }
+
+    func testRedirectWithLargeBodyIsFollowedOverHTTP2WithDelegateBasedExecute() throws {
+        let bin = HTTPBin(.http2()) { _ in HTTPLargeRedirectHandler() }
+        defer { XCTAssertNoThrow(try bin.shutdown()) }
+
+        var configuration = HTTPClient.Configuration()
+        configuration.tlsConfiguration = .clientDefault
+        configuration.tlsConfiguration?.certificateVerification = .none
+        let localClient = HTTPClient(
+            eventLoopGroupProvider: .shared(self.clientGroup),
+            configuration: configuration
+        )
+        defer { XCTAssertNoThrow(try localClient.syncShutdown()) }
+
+        let response = try localClient.get(url: "https://localhost:\(bin.port)/redirect").wait()
+
+        XCTAssertEqual(response.status, .ok)
+        XCTAssertEqual(response.history.map(\.request.url.path), ["/redirect", "/target"])
+    }
+
     func testHttpRedirect() throws {
         let httpsBin = HTTPBin(.http1_1(ssl: true))
         let localClient = HTTPClient(
@@ -4711,5 +4745,34 @@ final class CountingDebugInitializerUtil: Sendable {
         }
 
         return someScheduledTask.futureResult.flatMap { $0 }
+    }
+}
+
+/// Answers `/target` with an empty 200, and any other request with a redirect to `/target` whose
+/// body is larger than `HTTPClient.maxBodySizeRedirectResponse`.
+private final class HTTPLargeRedirectHandler: ChannelInboundHandler {
+    typealias InboundIn = HTTPServerRequestPart
+    typealias OutboundOut = HTTPServerResponsePart
+
+    private var uri = ""
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        switch self.unwrapInboundIn(data) {
+        case .head(let head):
+            self.uri = head.uri
+        case .body:
+            break
+        case .end:
+            let isTarget = self.uri == "/target"
+            let body = ByteBuffer(repeating: UInt8(ascii: "x"), count: isTarget ? 0 : 8192)
+            var headers: HTTPHeaders = ["content-length": "\(body.readableBytes)"]
+            if !isTarget {
+                headers.add(name: "location", value: "/target")
+            }
+            let head = HTTPResponseHead(version: .http1_1, status: isTarget ? .ok : .found, headers: headers)
+            context.write(self.wrapOutboundOut(.head(head)), promise: nil)
+            context.write(self.wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
+            context.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil)
+        }
     }
 }
