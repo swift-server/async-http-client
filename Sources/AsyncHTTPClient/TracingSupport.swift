@@ -136,22 +136,18 @@ internal struct HTTPRequestCancellationError: Error {}
 extension URL {
     /// Returns the absolute string of `url` with any embedded credentials (username and password) removed to avoid logging secrets.
     fileprivate var stringWithUserAndPasswordStripped: String? {
-        if #available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *) {
-            guard self.user() != nil || self.password() != nil else {
-                return self.absoluteString
-            }
-        } else {
-            guard self.user != nil || self.password != nil else {
-                return self.absoluteString
-            }
-        }
         guard var components = URLComponents(url: self, resolvingAgainstBaseURL: true) else {
             // Should never happen because URL should be well-formed. If it is not, be defensive and avoid logging the URL instead of logging
             // username + password.
             return nil
         }
-        components.user = nil
-        components.password = nil
+        // The percent-encoded properties also find credentials that can't be decoded, for example `%FF`,
+        // for which `user` and `password` are `nil`.
+        guard components.percentEncodedUser != nil || components.percentEncodedPassword != nil else {
+            return self.absoluteString
+        }
+        components.percentEncodedUser = nil
+        components.percentEncodedPassword = nil
         return components.string
     }
 }

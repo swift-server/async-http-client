@@ -192,4 +192,17 @@ final class HTTPClientTracingTests: XCTestCaseHTTPClientTestsBaseClass {
         XCTAssertEqual(span.attributes.get(client.tracing.attributeKeys.urlPath), "/echo-method")
         XCTAssertEqual(span.attributes.get(client.tracing.attributeKeys.fullUrl), "\(urlWithoutCredentials)")
     }
+
+    func testTrace_strips_credentials_that_cannot_be_decoded_from_full_url_async() async throws {
+        let urlWithoutCredentials = self.defaultHTTPBinURLPrefix + "echo-method"
+
+        // `%FF` is not valid UTF-8, so the decoded user and password are `nil`.
+        for credentials in ["user@", "%FF@", "%FF:%FE@", ":password@"] {
+            let url = urlWithoutCredentials.replacingOccurrences(of: "http://", with: "http://\(credentials)")
+            _ = try await client.execute(HTTPClientRequest(url: url), deadline: .distantFuture)
+
+            let span = try XCTUnwrap(tracer.finishedSpans.last, "No span was recorded!")
+            XCTAssertEqual(span.attributes.get(client.tracing.attributeKeys.fullUrl), "\(urlWithoutCredentials)")
+        }
+    }
 }
