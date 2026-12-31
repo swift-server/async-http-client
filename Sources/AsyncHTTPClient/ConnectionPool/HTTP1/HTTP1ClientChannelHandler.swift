@@ -207,8 +207,9 @@ final class HTTP1ClientChannelHandler: ChannelDuplexHandler {
             self.logger.trace("User outbound event triggered: Cancel request for connection close")
             let action = self.state.requestCancelled(closeConnection: true)
             self.run(action, context: context)
+            promise?.succeed(())
         default:
-            context.fireUserInboundEventTriggered(event)
+            context.triggerUserOutboundEvent(event, promise: promise)
         }
     }
 

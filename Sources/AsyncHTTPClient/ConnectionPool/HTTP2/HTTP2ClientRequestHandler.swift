@@ -156,8 +156,9 @@ final class HTTP2ClientRequestHandler: ChannelDuplexHandler {
         case HTTPConnectionEvent.shutdownRequested:
             let action = self.state.requestCancelled()
             self.run(action, context: context)
+            promise?.succeed(())
         default:
-            context.fireUserInboundEventTriggered(event)
+            context.triggerUserOutboundEvent(event, promise: promise)
         }
     }
 
