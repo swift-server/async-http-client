@@ -1071,6 +1071,86 @@ class HTTP1ClientChannelHandlerTests: XCTestCase {
             XCTFail("What platform is this?")
         }
     }
+
+    func testForwardsUnknownUserOutboundEvent() throws {
+        let eventLoop = EmbeddedEventLoop()
+        let outboundRecorder = UserEventRecorder(fulfillOutboundPromise: true)
+        let handler = HTTP1ClientChannelHandler(
+            eventLoop: eventLoop,
+            backgroundLogger: Logger(label: "no-op", factory: SwiftLogNoOpLogHandler.init),
+            connectionIdLoggerMetadata: "test connection"
+        )
+        let inboundRecorder = UserEventRecorder(fulfillOutboundPromise: false)
+        let channel = EmbeddedChannel(handlers: [outboundRecorder, handler, inboundRecorder], loop: eventLoop)
+        try channel.connect(to: .init(ipAddress: "127.0.0.1", port: 80)).wait()
+
+        let customEvent = TestUserEvent(id: 42)
+        let promise = eventLoop.makePromise(of: Void.self)
+        let promiseFulfilled = NIOLockedValueBox(false)
+        promise.futureResult.whenSuccess {
+            promiseFulfilled.withLockedValue { $0 = true }
+        }
+        defer {
+            if !promiseFulfilled.withLockedValue({ $0 }) {
+                promise.fail(TestUnfulfilledPromiseError())
+            }
+        }
+
+        channel.pipeline.triggerUserOutboundEvent(customEvent, promise: promise)
+
+        XCTAssertEqual(outboundRecorder.outboundEvents.compactMap { $0 as? TestUserEvent }, [customEvent])
+        XCTAssertTrue(outboundRecorder.inboundEvents.isEmpty)
+        XCTAssertTrue(inboundRecorder.inboundEvents.isEmpty)
+        XCTAssertEqual(inboundRecorder.outboundEvents.compactMap { $0 as? TestUserEvent }, [customEvent])
+        XCTAssertTrue(promiseFulfilled.withLockedValue { $0 })
+    }
+
+    func testShutdownRequestedConsumesEventCancelsRequestAndSucceedsPromise() throws {
+        let eventLoop = EmbeddedEventLoop()
+        let outboundRecorder = UserEventRecorder(fulfillOutboundPromise: false)
+        let handler = HTTP1ClientChannelHandler(
+            eventLoop: eventLoop,
+            backgroundLogger: Logger(label: "no-op", factory: SwiftLogNoOpLogHandler.init),
+            connectionIdLoggerMetadata: "test connection"
+        )
+        let inboundRecorder = UserEventRecorder(fulfillOutboundPromise: false)
+        let channel = EmbeddedChannel(handlers: [outboundRecorder, handler, inboundRecorder], loop: eventLoop)
+        try channel.connect(to: .init(ipAddress: "127.0.0.1", port: 80)).wait()
+
+        let request = MockHTTPExecutableRequest(
+            framingMetadata: RequestFramingMetadata(connectionClose: false, body: .fixedSize(1)),
+            raiseErrorIfUnimplementedMethodIsCalled: false
+        )
+        channel.write(request, promise: nil)
+        XCTAssertEqual(try channel.readOutbound(as: HTTPClientRequestPart.self), .head(request.requestHead))
+
+        let promise = eventLoop.makePromise(of: Void.self)
+        let promiseFulfilled = NIOLockedValueBox(false)
+        promise.futureResult.whenSuccess {
+            promiseFulfilled.withLockedValue { $0 = true }
+        }
+        defer {
+            if !promiseFulfilled.withLockedValue({ $0 }) {
+                promise.fail(TestUnfulfilledPromiseError())
+            }
+        }
+
+        channel.pipeline.triggerUserOutboundEvent(HTTPConnectionEvent.shutdownRequested, promise: promise)
+
+        XCTAssertTrue(outboundRecorder.outboundEvents.isEmpty)
+        XCTAssertTrue(inboundRecorder.inboundEvents.isEmpty)
+        XCTAssertTrue(promiseFulfilled.withLockedValue { $0 })
+        XCTAssertFalse(channel.isActive)
+        XCTAssertEqual(
+            request.events.map(\.kind),
+            [.willExecuteRequest, .requestHeadSent, .resumeRequestBodyStream, .fail]
+        )
+        if case .fail(let error) = request.events.last {
+            XCTAssertEqual(error as? HTTPClientError, .cancelled)
+        } else {
+            XCTFail("Expected request to fail with HTTPClientError.cancelled, got \(request.events)")
+        }
+    }
 }
 
 final class TestBackpressureWriter: Sendable {
@@ -1289,6 +1369,41 @@ final class FailEndHandler: ChannelOutboundHandler, Sendable {
             promise?.fail(Self.Error())
         } else {
             context.write(data, promise: promise)
+        }
+    }
+}
+
+struct TestUserEvent: Equatable, Sendable {
+    let id: Int
+}
+
+struct TestUnfulfilledPromiseError: Error {}
+
+final class UserEventRecorder: ChannelDuplexHandler {
+    typealias InboundIn = NIOAny
+    typealias InboundOut = NIOAny
+    typealias OutboundIn = NIOAny
+    typealias OutboundOut = NIOAny
+
+    private let fulfillOutboundPromise: Bool
+    private(set) var inboundEvents: [Any] = []
+    private(set) var outboundEvents: [Any] = []
+
+    init(fulfillOutboundPromise: Bool) {
+        self.fulfillOutboundPromise = fulfillOutboundPromise
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        self.inboundEvents.append(event)
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    func triggerUserOutboundEvent(context: ChannelHandlerContext, event: Any, promise: EventLoopPromise<Void>?) {
+        self.outboundEvents.append(event)
+        if self.fulfillOutboundPromise {
+            promise?.succeed(())
+        } else {
+            context.triggerUserOutboundEvent(event, promise: promise)
         }
     }
 }
