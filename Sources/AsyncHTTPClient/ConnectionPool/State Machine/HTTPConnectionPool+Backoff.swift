@@ -43,7 +43,10 @@ extension HTTPConnectionPool {
     /// A connection that is reset or closed during the handshake stays a transient failure.
     static func isPermanentConnectionFailure(_ error: Error) -> Bool {
         switch error {
-        case NIOSSLError.handshakeFailed(.sslError), NIOSSLError.handshakeFailed(.invalidSNIName):
+        case NIOSSLError.handshakeFailed(.sslError(let errors)):
+            // NIOSSL reports the peer closing the connection as a TLS error too.
+            return !errors.contains(.eofDuringHandshake)
+        case NIOSSLError.handshakeFailed(.invalidSNIName):
             return true
         case let error as NIOSSLExtraError:
             return error == .failedToValidateHostname || error == .serverHostnameImpossibleToMatch

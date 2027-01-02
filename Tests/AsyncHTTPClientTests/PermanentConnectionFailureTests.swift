@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOEmbedded
 import NIOPosix
@@ -52,6 +53,11 @@ final class PermanentConnectionFailureTests: XCTestCase {
     func testNetworkFailuresStayTransient() {
         XCTAssertFalse(HTTPConnectionPool.isPermanentConnectionFailure(NIOSSLError.handshakeFailed(.syscallError)))
         XCTAssertFalse(HTTPConnectionPool.isPermanentConnectionFailure(NIOSSLError.uncleanShutdown))
+        XCTAssertFalse(
+            HTTPConnectionPool.isPermanentConnectionFailure(
+                NIOSSLError.handshakeFailed(.sslError([.eofDuringHandshake]))
+            )
+        )
         XCTAssertFalse(HTTPConnectionPool.isPermanentConnectionFailure(HTTPClientError.remoteConnectionClosed))
         XCTAssertFalse(HTTPConnectionPool.isPermanentConnectionFailure(HTTPClientError.connectTimeout))
         XCTAssertFalse(HTTPConnectionPool.isPermanentConnectionFailure(ChannelError.connectTimeout(.seconds(1))))
@@ -79,6 +85,41 @@ final class PermanentConnectionFailureTests: XCTestCase {
             XCTAssertNotNil(error as? HTTPClient.NWTLSError, "unexpected error \(error)")
         }
         #endif
+    }
+
+    /// NIOSSL reports a connection closed during the handshake as a TLS error, but a new attempt may succeed.
+    func testConnectionClosedDuringHandshakeIsRetriedOnNIO() throws {
+        final class CloseOnFirstBytes: ChannelInboundHandler, Sendable {
+            typealias InboundIn = ByteBuffer
+
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                context.close(promise: nil)
+            }
+        }
+
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        defer { XCTAssertNoThrow(try group.syncShutdownGracefully()) }
+
+        let accepted = NIOLockedValueBox(0)
+        let server = try ServerBootstrap(group: group)
+            .childChannelInitializer { channel in
+                accepted.withLockedValue { $0 += 1 }
+                return channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(CloseOnFirstBytes())
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .wait()
+        defer { XCTAssertNoThrow(try server.close().wait()) }
+
+        var configuration = HTTPClient.Configuration()
+        configuration.timeout.connect = .seconds(2)
+        let client = HTTPClient(eventLoopGroupProvider: .shared(group), configuration: configuration)
+        defer { XCTAssertNoThrow(try client.syncShutdown()) }
+
+        let port = try XCTUnwrap(server.localAddress?.port)
+        XCTAssertThrowsError(try client.get(url: "https://127.0.0.1:\(port)/").wait())
+        XCTAssertGreaterThan(accepted.withLockedValue { $0 }, 1, "the handshake was not retried")
     }
 
     /// The test server's certificate is self-signed, so the default verification refuses it.
