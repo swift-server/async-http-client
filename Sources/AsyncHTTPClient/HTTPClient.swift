@@ -1271,8 +1271,12 @@ extension HTTPClient.Configuration {
         /// Specifies connect timeout. If no connect timeout is given, a default 10 seconds timeout will be applied.
         public var connect: TimeAmount?
         /// Specifies read timeout.
+        ///
+        /// A longer timeout passed to ``HTTPClient/execute(_:timeout:logger:)`` is used in place of this one for that request.
         public var read: TimeAmount?
         /// Specifies the maximum amount of time without bytes being written by the client before closing the connection.
+        ///
+        /// A longer timeout passed to ``HTTPClient/execute(_:timeout:logger:)`` is used in place of this one for that request.
         public var write: TimeAmount?
 
         /// Internal connection creation timeout. Defaults the connect timeout to always contain a value.
