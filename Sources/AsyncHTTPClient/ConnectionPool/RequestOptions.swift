@@ -47,4 +47,13 @@ extension RequestOptions {
             localAddress: configuration.localAddress
         )
     }
+
+    /// Raises the idle timeouts that are shorter than `timeout`, so that they don't fail a request that was given more time.
+    ///
+    /// They are raised instead of removed because they still have to catch a response body that stalls: the deadline
+    /// of a request only covers the time until the response head arrives.
+    mutating func extendIdleTimeouts(toAtLeast timeout: TimeAmount) {
+        self.idleReadTimeout = self.idleReadTimeout.map { max($0, timeout) }
+        self.idleWriteTimeout = self.idleWriteTimeout.map { max($0, timeout) }
+    }
 }

@@ -29,7 +29,8 @@ extension HTTPClient {
     ///
     /// - Parameters:
     ///   - request: HTTP request to execute.
-    ///   - deadline: Point in time by which the request must complete.
+    ///   - deadline: Point in time by which the response head must have been received. The client's configured `read` and
+    ///               `write` timeouts still apply, even if they are shorter.
     ///   - logger: The logger to use for this request.
     ///
     /// - warning: This method may violates Structured Concurrency because it returns a `HTTPClientResponse` that needs to be
@@ -41,10 +42,25 @@ extension HTTPClient {
         deadline: NIODeadline,
         logger: Logger? = nil
     ) async throws -> HTTPClientResponse {
+        try await self.execute(
+            request,
+            deadline: deadline,
+            requestOptions: .fromClientConfiguration(self.configuration),
+            logger: logger
+        )
+    }
+
+    private func execute(
+        _ request: HTTPClientRequest,
+        deadline: NIODeadline,
+        requestOptions: RequestOptions,
+        logger: Logger?
+    ) async throws -> HTTPClientResponse {
         try await withRequestSpan(request) {
             try await self.executeAndFollowRedirectsIfNeeded(
                 request,
                 deadline: deadline,
+                requestOptions: requestOptions,
                 logger: logger ?? Self.loggingDisabled,
                 redirectState: RedirectState(self.configuration.redirectConfiguration.mode, initialURL: request.url)
             )
@@ -60,7 +76,8 @@ extension HTTPClient {
     ///
     /// - Parameters:
     ///   - request: HTTP request to execute.
-    ///   - timeout: time the the request has to complete.
+    ///   - timeout: The time within which the response head must have been received. If this is longer than the client's
+    ///              configured `read` or `write` timeout, it is used in place of that timeout for this request.
     ///   - logger: The logger to use for this request.
     ///
     /// - warning: This method may violates Structured Concurrency because it returns a `HTTPClientResponse` that needs to be
@@ -72,9 +89,12 @@ extension HTTPClient {
         timeout: TimeAmount,
         logger: Logger? = nil
     ) async throws -> HTTPClientResponse {
-        try await self.execute(
+        var requestOptions = RequestOptions.fromClientConfiguration(self.configuration)
+        requestOptions.extendIdleTimeouts(toAtLeast: timeout)
+        return try await self.execute(
             request,
             deadline: .now() + timeout,
+            requestOptions: requestOptions,
             logger: logger
         )
     }
@@ -87,6 +107,7 @@ extension HTTPClient {
     private func executeAndFollowRedirectsIfNeeded(
         _ request: HTTPClientRequest,
         deadline: NIODeadline,
+        requestOptions: RequestOptions,
         logger: Logger,
         redirectState: RedirectState?
     ) async throws -> HTTPClientResponse {
@@ -104,7 +125,12 @@ extension HTTPClient {
                     tracing: self.configuration.tracing
                 )
             let response = try await {
-                var response = try await self.executeCancellable(preparedRequest, deadline: deadline, logger: logger)
+                var response = try await self.executeCancellable(
+                    preparedRequest,
+                    deadline: deadline,
+                    requestOptions: requestOptions,
+                    logger: logger
+                )
 
                 history.append(
                     .init(
@@ -163,6 +189,7 @@ extension HTTPClient {
     private func executeCancellable(
         _ request: HTTPClientRequest.Prepared,
         deadline: NIODeadline,
+        requestOptions: RequestOptions,
         logger: Logger
     ) async throws -> HTTPClientResponse {
         let cancelHandler = TransactionCancelHandler()
@@ -180,7 +207,7 @@ extension HTTPClient {
                     (continuation: CheckedContinuation<HTTPClientResponse, Swift.Error>) -> Void in
                     let transaction = Transaction(
                         request: request,
-                        requestOptions: .fromClientConfiguration(self.configuration),
+                        requestOptions: requestOptions,
                         logger: logger,
                         connectionDeadline: .now() + (self.configuration.timeout.connectionCreationTimeout),
                         preferredEventLoop: eventLoop,

@@ -498,6 +498,104 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
         }
     }
 
+    func testRequestTimeoutLongerThanReadTimeout() {
+        XCTAsyncTest {
+            let bin = HTTPBin()
+            defer { XCTAssertNoThrow(try bin.shutdown()) }
+            let client = HTTPClient(
+                eventLoopGroupProvider: .singleton,
+                configuration: .init(timeout: .init(read: .milliseconds(100)))
+            )
+            defer { XCTAssertNoThrow(try client.syncShutdown()) }
+            var request = HTTPClientRequest(url: "http://localhost:\(bin.port)/ok")
+            request.headers.add(name: "X-internal-delay", value: "1000")
+
+            let response = try await client.execute(request, timeout: .seconds(20))
+            XCTAssertEqual(response.status, .ok)
+        }
+    }
+
+    func testRequestTimeoutLongerThanWriteTimeout() {
+        XCTAsyncTest {
+            let bin = HTTPBin()
+            defer { XCTAssertNoThrow(try bin.shutdown()) }
+            let client = HTTPClient(
+                eventLoopGroupProvider: .singleton,
+                configuration: .init(timeout: .init(write: .milliseconds(100)))
+            )
+            defer { XCTAssertNoThrow(try client.syncShutdown()) }
+            let (body, continuation) = AsyncStream.makeStream(of: ByteBuffer.self)
+            var request = HTTPClientRequest(url: "http://localhost:\(bin.port)/post")
+            request.method = .POST
+            request.body = .stream(body, length: .unknown)
+
+            continuation.yield(ByteBuffer(string: "1"))
+            let upload = Task {
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                continuation.yield(ByteBuffer(string: "2"))
+                continuation.finish()
+            }
+            defer { upload.cancel() }
+
+            let response = try await client.execute(request, timeout: .seconds(20))
+            XCTAssertEqual(response.status, .ok)
+        }
+    }
+
+    func testDeadlineDoesNotReplaceReadTimeout() {
+        XCTAsyncTest {
+            let bin = HTTPBin()
+            defer { XCTAssertNoThrow(try bin.shutdown()) }
+            let client = HTTPClient(
+                eventLoopGroupProvider: .singleton,
+                configuration: .init(timeout: .init(read: .milliseconds(100)))
+            )
+            defer { XCTAssertNoThrow(try client.syncShutdown()) }
+            let request = HTTPClientRequest(url: "http://localhost:\(bin.port)/wait")
+
+            await XCTAssertThrowsError(try await client.execute(request, deadline: .now() + .seconds(20))) {
+                XCTAssertEqual($0 as? HTTPClientError, .readTimeout)
+            }
+        }
+    }
+
+    func testStalledResponseBodyTimesOutAfterRequestTimeout() {
+        XCTAsyncTest {
+            let bin = HTTPBin()
+            defer { XCTAssertNoThrow(try bin.shutdown()) }
+            let client = HTTPClient(
+                eventLoopGroupProvider: .singleton,
+                configuration: .init(timeout: .init(read: .milliseconds(100)))
+            )
+            defer { XCTAssertNoThrow(try client.syncShutdown()) }
+            let request = HTTPClientRequest(url: "http://localhost:\(bin.port)/content-length-without-body")
+
+            let start = NIODeadline.now()
+            let response = try await client.execute(request, timeout: .seconds(2))
+            await XCTAssertThrowsError(try await response.body.collect(upTo: 2048)) {
+                XCTAssertEqual($0 as? HTTPClientError, .readTimeout)
+            }
+            // The read timeout was raised to the request's timeout, not left at 100ms.
+            XCTAssertGreaterThanOrEqual(NIODeadline.now() - start, .seconds(2))
+        }
+    }
+
+    func testExtendIdleTimeouts() {
+        var options = RequestOptions(
+            idleReadTimeout: .seconds(1),
+            idleWriteTimeout: .seconds(10),
+            dnsOverride: [:]
+        )
+        options.extendIdleTimeouts(toAtLeast: .seconds(5))
+        XCTAssertEqual(options.idleReadTimeout, .seconds(5))
+        XCTAssertEqual(options.idleWriteTimeout, .seconds(10))
+
+        options = RequestOptions(idleReadTimeout: nil, idleWriteTimeout: nil, dnsOverride: [:])
+        options.extendIdleTimeouts(toAtLeast: .seconds(5))
+        XCTAssertNil(options.idleReadTimeout)
+        XCTAssertNil(options.idleWriteTimeout)
+    }
+
     func testImmediateDeadline() {
         XCTAsyncTest(timeout: 5) {
             let bin = HTTPBin(.http2(compress: false))
