@@ -65,6 +65,7 @@ extension HTTPClientRequest.Prepared {
         }
 
         let deconstructedURL = try DeconstructedURL(url: url)
+        try deconstructedURL.validateDNSOverride(dnsOverride)
 
         var headers = request.headers
         headers.addHostIfNeeded(for: deconstructedURL)
