@@ -589,9 +589,15 @@ extension HTTPConnectionPool.ConnectionFactory {
         if #available(OSX 10.14, iOS 12.0, tvOS 12.0, watchOS 6.0, *), eventLoop is QoSEventLoop {
             // create NIOClientTCPBootstrap with NIOTS TLS provider
             let localAddr = self.key.localAddress
+            let localIdentity = self.clientConfiguration.localIdentityWithCertificatesNetworkFramework(
+                forHost: self.key.originHost,
+                port: self.key.originPort
+            )
             let bootstrapFuture = tlsConfig.getNWProtocolTLSOptions(
                 on: eventLoop,
                 serverNameIndicatorOverride: key.serverNameIndicatorOverride,
+                localIdentity: localIdentity?.identity,
+                localIdentityCertificates: localIdentity?.certificates ?? [],
                 logger: logger
             ).map {
                 options -> NIOClientTCPBootstrapProtocol in
